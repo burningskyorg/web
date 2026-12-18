@@ -11,6 +11,8 @@ SITE = Path(__file__).resolve().parents[1] / 'docs'
 ORIGIN = 'https://burningsky.org'
 CANONICAL = ('/', '/skydiving/', '/fireflies/', '/camping/', '/contact/', '/rules/', '/privacy/')
 LEGACY = ('/cookie-policy/', '/privacy-tools/')
+SOCIAL_IMAGE = 'assets/images/burning-sky-social.jpg'
+SOCIAL_SIZE = (1200, 630)
 NOFOLLOW_HOSTS = {'fb.me', 'www.instagram.com', 'donate.stripe.com', 'paypal.me', 'forms.gle'}
 LOCAL_HOSTS = {'burningsky.org', 'www.burningsky.org'}
 OUTBOUND = {
@@ -27,7 +29,7 @@ OUTBOUND = {
 PUBLISHED_FILES = {
     '.nojekyll', '404.html', 'robots.txt', 'sitemap.xml', 'assets/site.css',
     'assets/favicon-32.png', 'assets/favicon-64.png', 'assets/images/burning-sky-banner.jpg',
-    'assets/images/parachute.svg', 'assets/images/plane.svg', 'assets/images/tent.svg',
+    SOCIAL_IMAGE, 'assets/images/parachute.svg', 'assets/images/plane.svg', 'assets/images/tent.svg',
 } | {route.lstrip('/') + 'index.html' for route in CANONICAL + LEGACY}
 
 
@@ -128,13 +130,21 @@ class StaticSiteTests(unittest.TestCase):
                         offset += 12 + size
                     self.assertEqual(offset, len(data))
                 elif path.suffix == '.jpg':
+                    self.assertTrue(data.startswith(b'\xff\xd8'))
+                    size = None
                     offset = 2
                     while data[offset:offset + 2] != b'\xff\xda':
                         self.assertEqual(data[offset], 0xff)
                         marker = data[offset + 1]
                         self.assertNotEqual(marker, 0xfe, 'unexpected JPEG comment')
                         self.assertFalse(0xe1 <= marker <= 0xef, 'unexpected JPEG application metadata')
+                        if marker in {0xc0, 0xc2}:  # Baseline or progressive JPEG frame header.
+                            height = int.from_bytes(data[offset + 5:offset + 7], 'big')
+                            width = int.from_bytes(data[offset + 7:offset + 9], 'big')
+                            size = (width, height)
                         offset += 2 + int.from_bytes(data[offset + 2:offset + 4], 'big')
+                    if path.relative_to(SITE).as_posix() == SOCIAL_IMAGE:
+                        self.assertEqual(size, SOCIAL_SIZE)
                 else:
                     self.assertNotIn(b'<!', data)
                     root = ET.fromstring(data)
@@ -145,6 +155,29 @@ class StaticSiteTests(unittest.TestCase):
                             'viewBox', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'd', 'cx', 'cy', 'r', 'transform',
                         })
                         self.assertFalse(any('url(' in value.lower() for value in element.attrib.values()))
+
+    def test_public_pages_advertise_the_banner_sharing_card(self):
+        width, height = SOCIAL_SIZE
+        for route in CANONICAL:
+            with self.subTest(route=route):
+                tags = Page(route_file(route)).tags
+                expected = {
+                    'og:type': 'website',
+                    'og:site_name': 'Burning Sky',
+                    'og:url': ORIGIN + route,
+                    'og:image': f'{ORIGIN}/{SOCIAL_IMAGE}',
+                    'og:image:type': 'image/jpeg',
+                    'og:image:width': str(width),
+                    'og:image:height': str(height),
+                    'og:image:alt': 'A skydiver under an open parachute above Black Rock City',
+                }
+                for key, value in expected.items():
+                    self.assertEqual([a.get('content') for t, a in tags if t == 'meta' and a.get('property') == key],
+                                     [value], key)
+                for key in ('og:title', 'og:description'):
+                    [value] = [a.get('content') for t, a in tags if t == 'meta' and a.get('property') == key]
+                    self.assertTrue(value.strip(), key)
+                self.assertIn(('meta', {'name': 'twitter:card', 'content': 'summary_large_image'}), tags)
 
     def test_season_status_is_not_a_stale_registration_ad(self):
         self.assertTrue(route_file('/').is_file(), 'missing home page')

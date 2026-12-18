@@ -24,7 +24,7 @@ Playwright starts its own loopback server and exercises desktop and mobile layou
 ## Maintain the site
 
 - Update registration status and current location on `docs/index.html`; leave the separate registration app alone unless the registration team confirms it is ready. `CONTENT-MAP.md` lists the route and migration decisions.
-- Visual defaults live in `docs/assets/site.css`. The homepage uses the original site banner, and the browser favicon uses the supplied Burning Sky emblem.
+- Visual defaults live in `docs/assets/site.css`. The homepage uses the original site banner, and the browser favicon uses the supplied Burning Sky emblem. Link previews use a 1200 × 630 crop of the banner (`assets/images/burning-sky-social.jpg`). The checked-in Open Graph URLs target the production site; for a Pages preview snapshot, point only `og:url` and `og:image` at `https://burningskyorg.github.io/web/` and keep the production canonical links and preview `noindex` tags.
 - Keep existing route paths, relative in-site links, and local images. When editing common navigation, update each checked-in HTML page and re-run the tests.
 - Keep the approved camp policies unchanged until the camp has reviewed them. The photographer confirmed ownership of the original banner and requested its reuse on the site; do not assume it is covered by any future repository-wide license.
 
