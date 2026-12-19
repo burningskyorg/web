@@ -2,12 +2,21 @@ import { test as base, expect } from '@playwright/test';
 
 const entries = ['/skydiving/', '/fireflies/', '/camping/'];
 const routes = ['/', ...entries, '/contact/', '/rules/', '/privacy/', '/cookie-policy/', '/privacy-tools/'];
-const turnstileScript = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
-const formspreeEndpoint = 'https://formspree.io/f/xbgyaqdv';
+const turnstileScript = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+const contactEndpoint = 'https://burning-sky-contact.burningsky.workers.dev/contact';
 const turnstileFixture = `
-  function renderFixtures() {
-    for (const widget of document.querySelectorAll('.cf-turnstile')) {
-      if (widget.querySelector('.turnstile-fixture')) continue;
+  window.__turnstileFixture = {
+    resetCalls: 0,
+    resetWidgetIds: [],
+    rendered: [],
+    completeChallenge(token) {
+      const response = document.querySelector('[name="cf-turnstile-response"]');
+      if (response) response.value = token;
+    },
+  };
+  window.turnstile = {
+    render(widget, options) {
+      window.__turnstileFixture.rendered.push(options);
       const frame = document.createElement('div');
       frame.className = 'turnstile-fixture';
       frame.setAttribute('aria-label', 'Turnstile test fixture');
@@ -18,14 +27,20 @@ const turnstileFixture = `
       token.name = 'cf-turnstile-response';
       token.value = 'fake-turnstile-token';
       widget.append(token);
-    }
-  }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', renderFixtures, { once: true });
-  } else {
-    renderFixtures();
-  }
+      return 'fixture-widget-id';
+    },
+    reset(widgetId) {
+      window.__turnstileFixture.resetCalls += 1;
+      window.__turnstileFixture.resetWidgetIds.push(widgetId);
+      for (const token of document.querySelectorAll('[name="cf-turnstile-response"]')) token.value = '';
+    },
+  };
 `;
+const workerCorsHeaders = {
+  'access-control-allow-origin': 'http://127.0.0.1:8147',
+  'access-control-allow-methods': 'POST',
+  'access-control-allow-headers': 'content-type',
+};
 
 // Install the guard before the first navigation. Watch the whole context so a
 // link opening a new tab can't escape the local-only, read-only test server.
@@ -49,11 +64,19 @@ const test = base.extend({
     });
     context.on('weberror', error => errors.push(error.error().message));
     context.on('console', message => {
-      if (message.type() === 'error') errors.push(message.text());
+      if (message.type() === 'error' && !message.text().startsWith('Failed to load resource:')) {
+        errors.push(message.text());
+      }
     });
-    context.on('requestfailed', request => errors.push(`${request.failure()?.errorText} ${request.url()}`));
+    context.on('requestfailed', request => {
+      if (new URL(request.url()).origin !== new URL(contactEndpoint).origin) {
+        errors.push(`${request.failure()?.errorText} ${request.url()}`);
+      }
+    });
     context.on('response', response => {
-      if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);
+      if (response.status() >= 400 && new URL(response.url()).origin !== new URL(contactEndpoint).origin) {
+        errors.push(`${response.status()} ${response.url()}`);
+      }
     });
     await use(page);
     expect(errors, 'Unexpected network activity or browser errors').toEqual([]);
@@ -63,6 +86,29 @@ const test = base.extend({
 async function open(page, path) {
   const response = await page.goto(path);
   expect(response.status(), path).toBe(200);
+}
+
+async function mockWorker(context, respond) {
+  const posts = [];
+  await context.route(contactEndpoint, async route => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: workerCorsHeaders });
+      return;
+    }
+    posts.push({ method: request.method(), headers: await request.allHeaders(), body: request.postData() });
+    await respond(route, request, workerCorsHeaders);
+  });
+  return posts;
+}
+
+async function fulfillWorkerJson(route, status, body, corsHeaders = workerCorsHeaders) {
+  await route.fulfill({
+    status,
+    contentType: 'application/json',
+    headers: corsHeaders,
+    body: JSON.stringify(body),
+  });
 }
 
 // Compare resolved URLs, not literal hrefs: links can be relative for Pages.
@@ -171,10 +217,13 @@ test('privacy explains browsing and external services and links to Contact Us', 
   for (const name of ['Browsing this site', 'Links to other services', 'Contact form and security checks', 'Privacy questions and requests']) {
     await expect(main.getByRole('heading', { name, exact: true })).toBeVisible();
   }
-  await expect(main.getByRole('link', { name: 'Formspree Privacy Policy', exact: true })).toBeVisible();
+  await expect(main.getByRole('link', { name: 'Twilio Privacy Notice', exact: true }))
+    .toHaveAttribute('href', 'https://www.twilio.com/en-us/legal/privacy');
   await expect(main.getByRole('link', { name: 'Cloudflare Privacy Policy', exact: true })).toBeVisible();
-  await expect(main).toContainText('Your name, email address, FAQ acknowledgment, and message are sent to Formspree when you submit the contact form.');
-  await expect(main).toContainText(/Cloudflare Turnstile processes browser information to help prevent abuse/);
+  await expect(main).toContainText(/camp-operated Cloudflare Worker processes your name, email address, FAQ acknowledgment, and message/);
+  await expect(main).toContainText(/uses SendGrid to send a notification to Burning Sky/);
+  await expect(main).toContainText(/Cloudflare Turnstile checks browser information to help prevent abuse/);
+  await expect(main).not.toContainText(/Formspree/);
   await expect(main).not.toContainText(/disabled in this preview|once it[’']s available/i);
   expect(await context.cookies()).toEqual([]);
   await follow(page, main.getByRole('link', { name: 'Contact Us', exact: true }), '/contact/');
@@ -300,7 +349,7 @@ test('Contact presents the provider disclosure as subtext below the form', async
   const form = page.locator('form');
   const disclosure = page.locator('#security-note');
   await expect(disclosure).toBeVisible();
-  await expect(form).toHaveAccessibleDescription(/This form uses Cloudflare Turnstile.*processed by Formspree/);
+  await expect(form).toHaveAccessibleDescription(/This form uses Cloudflare Turnstile.*Cloudflare Worker.*SendGrid/);
   const formBox = await form.boundingBox();
   const disclosureBox = await disclosure.boundingBox();
   expect(disclosureBox.y).toBeGreaterThanOrEqual(formBox.y + formBox.height);
@@ -308,43 +357,43 @@ test('Contact presents the provider disclosure as subtext below the form', async
   expect(await fontSize(disclosure)).toBeLessThan(await fontSize(form));
 });
 
-test('Contact submits the native form payload to the local Formspree fixture', async ({ page, context }) => {
-  const posts = [];
-  await context.route(formspreeEndpoint, async route => {
-    const request = route.request();
-    posts.push({ method: request.method(), body: request.postData() });
-    await route.fulfill({
-      status: 200,
-      contentType: 'text/html',
-      body: '<!doctype html><title>Formspree fixture confirmation</title>',
-    });
-  });
+test('Contact sends JSON inline and clears the draft only after an accepted worker response', async ({ page, context }) => {
+  const posts = await mockWorker(context, route => fulfillWorkerJson(route, 202, { ok: true }));
   await open(page, '/contact/');
   await expect(page.locator('.turnstile-fixture')).toBeVisible();
+  await expect(page.locator('.cf-turnstile')).toHaveAttribute('data-action', 'contact');
   await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('fake-turnstile-token');
   await page.getByLabel('Name').fill('Fixture Visitor');
   await page.getByLabel('Email').fill('visitor@example.invalid');
   await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
   await page.getByLabel(/Comment or Message/).fill('Playwright fixture only; no real inquiry.');
   await page.getByRole('button', { name: 'Send message' }).click();
-  await expect(page).toHaveTitle('Formspree fixture confirmation');
+  await expect(page.getByRole('status')).toHaveText('Your message was sent. Thank you.');
+  await expect(page).toHaveURL('/contact/');
   expect(posts).toHaveLength(1);
   expect(posts[0].method).toBe('POST');
-  expect(Object.fromEntries(new URLSearchParams(posts[0].body))).toEqual({
+  expect(posts[0].headers['content-type']).toMatch(/application\/json/);
+  expect(posts[0].headers).not.toHaveProperty('cookie');
+  expect(JSON.parse(posts[0].body)).toEqual({
     name: 'Fixture Visitor',
     email: 'visitor@example.invalid',
     faq_acknowledged: 'yes',
     message: 'Playwright fixture only; no real inquiry.',
     'cf-turnstile-response': 'fake-turnstile-token',
   });
+  await expect(page.getByLabel('Name')).toHaveValue('');
+  await expect(page.getByLabel('Email')).toHaveValue('');
+  await expect(page.getByRole('checkbox', { name: /read the FAQ/i })).not.toBeChecked();
+  await expect(page.getByLabel(/Comment or Message/)).toHaveValue('');
+  await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('');
+  expect(await page.evaluate(() => window.__turnstileFixture.resetCalls)).toBe(1);
+  expect(await page.evaluate(() => window.__turnstileFixture.resetWidgetIds)).toEqual(['fixture-widget-id']);
+  expect(await page.evaluate(() => window.__turnstileFixture.rendered[0].action)).toBe('contact');
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
 });
 
 test('Contact native constraints prevent incomplete or invalid submissions', async ({ page, context }) => {
-  const posts = [];
-  await context.route(formspreeEndpoint, async route => {
-    posts.push(route.request().method());
-    await route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Unexpected fixture post</title>' });
-  });
+  const posts = await mockWorker(context, route => fulfillWorkerJson(route, 202, { ok: true }));
   await open(page, '/contact/');
   const name = page.getByLabel('Name');
   const email = page.getByLabel('Email');
@@ -371,13 +420,9 @@ test('Contact native constraints prevent incomplete or invalid submissions', asy
   }
 });
 
-test('Contact keeps the message on the page if the security check is unavailable', async ({ page, context }) => {
-  const posts = [];
+test('Contact keeps the draft and does not send if the security widget cannot load', async ({ page, context }) => {
   await context.route(turnstileScript, route => route.fulfill({ contentType: 'application/javascript', body: '' }));
-  await context.route(formspreeEndpoint, async route => {
-    posts.push(route.request().method());
-    await route.fulfill({ contentType: 'text/html', body: '<title>Unexpected fixture post</title>' });
-  });
+  const posts = await mockWorker(context, route => fulfillWorkerJson(route, 202, { ok: true }));
   await open(page, '/contact/');
   await page.getByLabel('Name').fill('Fixture Visitor');
   await page.getByLabel('Email').fill('visitor@example.invalid');
@@ -389,6 +434,260 @@ test('Contact keeps the message on the page if the security check is unavailable
   await expect(page.getByRole('status')).toContainText(/security check/i);
   await expect(message).toHaveValue('Do not send this without a security token.');
   expect(posts).toEqual([]);
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
+});
+
+test('Contact does not reset or send when the widget has no response token', async ({ page, context }) => {
+  const posts = await mockWorker(context, route => fulfillWorkerJson(route, 202, { ok: true }));
+  await open(page, '/contact/');
+  await page.getByLabel('Name').fill('Fixture Visitor');
+  await page.getByLabel('Email').fill('visitor@example.invalid');
+  await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+  const message = page.getByLabel(/Comment or Message/);
+  await message.fill('Keep this draft until a challenge token exists.');
+  await page.locator('[name="cf-turnstile-response"]').evaluate(token => { token.value = ''; });
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByRole('status')).toContainText(/security check is not complete/i);
+  await expect(message).toHaveValue('Keep this draft until a challenge token exists.');
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
+  expect(await page.evaluate(() => window.__turnstileFixture.resetCalls)).toBe(0);
+  expect(posts).toEqual([]);
+});
+
+for (const scenario of [
+  { name: 'empty 202', status: 202, body: '' },
+  { name: 'malformed 202', status: 202, body: '{not-json' },
+  { name: 'contradictory 202 error code', status: 202, body: '{"ok":false,"error":"invalid_input"}' },
+  { name: 'unexpected 200 payload', status: 200, body: '{"ok":true}' },
+]) {
+  test(`Contact treats ${scenario.name} as unconfirmed and warns about duplicates`, async ({ page, context }) => {
+    const posts = await mockWorker(context, (route, _request, corsHeaders) => route.fulfill({
+      status: scenario.status,
+      contentType: 'application/json',
+      headers: corsHeaders,
+      body: scenario.body,
+    }));
+    await open(page, '/contact/');
+    await page.getByLabel('Name').fill('Fixture Visitor');
+    await page.getByLabel('Email').fill('visitor@example.invalid');
+    await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+    const message = page.getByLabel(/Comment or Message/);
+    await message.fill(`Draft retained after ${scenario.name}.`);
+    await page.getByRole('button', { name: 'Send message' }).click();
+    const status = page.getByRole('status');
+    await expect(status).toContainText(/couldn.t confirm/i);
+    await expect(status).toContainText(/retrying could duplicate/i);
+    await expect(status).not.toContainText(/please try again|could not be accepted/i);
+    await expect(page.getByLabel('Name')).toHaveValue('Fixture Visitor');
+    await expect(page.getByLabel('Email')).toHaveValue('visitor@example.invalid');
+    await expect(page.getByRole('checkbox', { name: /read the FAQ/i })).toBeChecked();
+    await expect(message).toHaveValue(`Draft retained after ${scenario.name}.`);
+    await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('');
+    await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    expect(posts).toHaveLength(1);
+  });
+}
+
+for (const scenario of [
+  { name: 'invalid input', status: 400, error: 'invalid_input', message: /check your name/i },
+  { name: 'expired challenge', status: 403, error: 'verification_failed', message: /security check could not be verified/i },
+  { name: 'forbidden origin', status: 403, error: 'forbidden_origin', message: /request was not accepted/i },
+  { name: 'rate limiting', status: 429, error: 'rate_limited', message: /wait before trying again/i },
+  { name: 'service unavailable', status: 503, error: 'unavailable', message: /temporarily unavailable/i },
+  { name: '202 without an ok response', status: 202, error: 'unavailable', message: /couldn.t confirm/i },
+  { name: 'ok response without 202', status: 200, error: 'unavailable', ok: true, message: /couldn.t confirm/i },
+]) {
+  test(`Contact preserves the draft and releases the form after ${scenario.name}`, async ({ page, context }) => {
+    const posts = await mockWorker(context, route => fulfillWorkerJson(route, scenario.status, {
+      ok: scenario.ok ?? false,
+      error: scenario.error,
+    }));
+    await open(page, '/contact/');
+    await page.getByLabel('Name').fill('Fixture Visitor');
+    await page.getByLabel('Email').fill('visitor@example.invalid');
+    await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+    const message = page.getByLabel(/Comment or Message/);
+    await message.fill(`Draft retained after ${scenario.error}.`);
+    await page.getByRole('button', { name: 'Send message' }).click();
+    const status = page.getByRole('status');
+    await expect(status).toContainText(scenario.message);
+    if (scenario.error === 'unavailable') {
+      await expect(status).toContainText(/couldn.t confirm/i);
+      await expect(status).toContainText(/retrying could duplicate/i);
+    }
+    await expect(page).toHaveURL('/contact/');
+    await expect(page.getByLabel('Name')).toHaveValue('Fixture Visitor');
+    await expect(page.getByLabel('Email')).toHaveValue('visitor@example.invalid');
+    await expect(page.getByRole('checkbox', { name: /read the FAQ/i })).toBeChecked();
+    await expect(message).toHaveValue(`Draft retained after ${scenario.error}.`);
+    await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('');
+    await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    expect(await page.evaluate(() => window.__turnstileFixture.resetCalls)).toBe(1);
+    expect(posts).toHaveLength(1);
+  });
+}
+
+test('Contact retries an uncertain response with the retained draft and a fresh challenge', async ({ page, context }) => {
+  const posts = await mockWorker(context, route => {
+    const response = posts.length === 1
+      ? { status: 503, body: { ok: false, error: 'unavailable' } }
+      : { status: 202, body: { ok: true } };
+    return fulfillWorkerJson(route, response.status, response.body);
+  });
+  await open(page, '/contact/');
+  const name = page.getByLabel('Name');
+  const email = page.getByLabel('Email');
+  const faq = page.getByRole('checkbox', { name: /read the FAQ/i });
+  const message = page.getByLabel(/Comment or Message/);
+  const send = page.getByRole('button', { name: 'Send message' });
+  await name.fill('Fixture Visitor');
+  await email.fill('visitor@example.invalid');
+  await faq.check();
+  await message.fill('Retain this draft while retrying.');
+
+  await send.click();
+  const status = page.getByRole('status');
+  await expect(status).toContainText(/couldn.t confirm/i);
+  await expect(status).toContainText(/retrying could duplicate/i);
+  await expect(name).toHaveValue('Fixture Visitor');
+  await expect(email).toHaveValue('visitor@example.invalid');
+  await expect(faq).toBeChecked();
+  await expect(message).toHaveValue('Retain this draft while retrying.');
+  await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('');
+  expect(JSON.parse(posts[0].body)).toEqual({
+    name: 'Fixture Visitor',
+    email: 'visitor@example.invalid',
+    faq_acknowledged: 'yes',
+    message: 'Retain this draft while retrying.',
+    'cf-turnstile-response': 'fake-turnstile-token',
+  });
+  expect(await page.evaluate(() => window.__turnstileFixture.resetCalls)).toBe(1);
+
+  await page.evaluate(() => window.__turnstileFixture.completeChallenge('fresh-turnstile-token'));
+  await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('fresh-turnstile-token');
+  await send.click();
+  await expect(status).toHaveText('Your message was sent. Thank you.');
+  expect(posts).toHaveLength(2);
+  expect(posts[1].method).toBe('POST');
+  expect(JSON.parse(posts[1].body)).toEqual({
+    name: 'Fixture Visitor',
+    email: 'visitor@example.invalid',
+    faq_acknowledged: 'yes',
+    message: 'Retain this draft while retrying.',
+    'cf-turnstile-response': 'fresh-turnstile-token',
+  });
+  await expect(name).toHaveValue('');
+  await expect(email).toHaveValue('');
+  await expect(faq).not.toBeChecked();
+  await expect(message).toHaveValue('');
+  await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('');
+  expect(await page.evaluate(() => window.__turnstileFixture.resetCalls)).toBe(2);
+});
+
+test('Contact preserves the draft after a network failure and resets the attempted challenge', async ({ page, context }) => {
+  const posts = await mockWorker(context, route => route.abort('failed'));
+  await open(page, '/contact/');
+  await page.getByLabel('Name').fill('Fixture Visitor');
+  await page.getByLabel('Email').fill('visitor@example.invalid');
+  await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+  const message = page.getByLabel(/Comment or Message/);
+  await message.fill('Keep this draft after a network error.');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByRole('status')).toContainText(/could not connect|network/i);
+  await expect(page.getByRole('status')).toContainText(/couldn.t confirm/i);
+  await expect(message).toHaveValue('Keep this draft after a network error.');
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
+  await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('');
+  expect(await page.evaluate(() => window.__turnstileFixture.resetCalls)).toBe(1);
+  expect(posts).toHaveLength(1);
+});
+
+test('Contact rejects worker redirects and keeps the message on this page', async ({ page, context }) => {
+  let followed = 0;
+  await context.route('https://redirect-target.invalid/next', async route => {
+    followed += 1;
+    await route.fulfill({ status: 200, body: 'Unexpected redirect follow' });
+  });
+  const posts = await mockWorker(context, (route, _request, corsHeaders) => route.fulfill({
+    status: 302,
+    headers: { ...corsHeaders, location: 'https://redirect-target.invalid/next' },
+    body: '',
+  }));
+  await open(page, '/contact/');
+  await page.getByLabel('Name').fill('Fixture Visitor');
+  await page.getByLabel('Email').fill('visitor@example.invalid');
+  await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+  const message = page.getByLabel(/Comment or Message/);
+  await message.fill('Do not navigate after a worker redirect.');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByRole('status')).toContainText(/could not connect/i);
+  await expect(page).toHaveURL('/contact/');
+  await expect(message).toHaveValue('Do not navigate after a worker redirect.');
+  expect(posts).toHaveLength(1);
+  expect(followed).toBe(0);
+});
+
+test('Contact times out after the configured 20 seconds without losing the draft', async ({ page, context }) => {
+  await page.addInitScript(() => {
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = milliseconds => {
+      window.__contactTimeoutMs = milliseconds;
+      return nativeTimeout(25);
+    };
+  });
+  const posts = await mockWorker(context, async (route, _request, corsHeaders) => {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await route.fulfill({ status: 202, contentType: 'application/json', headers: corsHeaders, body: '{"ok":true}' });
+  });
+  await open(page, '/contact/');
+  await page.getByLabel('Name').fill('Fixture Visitor');
+  await page.getByLabel('Email').fill('visitor@example.invalid');
+  await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+  const message = page.getByLabel(/Comment or Message/);
+  await message.fill('Keep this draft after the request times out.');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByRole('status')).toContainText(/timed out/i);
+  await expect(page.getByRole('status')).toContainText(/couldn.t confirm/i);
+  await expect(message).toHaveValue('Keep this draft after the request times out.');
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
+  expect(await page.evaluate(() => window.__contactTimeoutMs)).toBe(20000);
+  expect(await page.evaluate(() => window.__turnstileFixture.resetCalls)).toBe(1);
+  expect(posts).toHaveLength(1);
+});
+
+test('Contact prevents a second send and protects edits while a request is pending', async ({ page, context }) => {
+  let release;
+  const responsePending = new Promise(resolve => { release = resolve; });
+  const posts = await mockWorker(context, async (route, _request, corsHeaders) => {
+    await responsePending;
+    await route.fulfill({ status: 503, contentType: 'application/json', headers: corsHeaders, body: '{"ok":false,"error":"unavailable"}' });
+  });
+  await open(page, '/contact/');
+  await page.getByLabel('Name').fill('Fixture Visitor');
+  await page.getByLabel('Email').fill('visitor@example.invalid');
+  await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+  const message = page.getByLabel(/Comment or Message/);
+  await message.fill('Do not lose this draft while sending.');
+  const send = page.getByRole('button', { name: 'Send message' });
+  await send.click();
+  const status = page.getByRole('status');
+  await expect(status).toContainText(/sending/i);
+  expect(await status.evaluate(element => element.closest('[aria-busy="true"]'))).toBeNull();
+  expect(await page.locator('form').getAttribute('aria-busy')).toBeNull();
+  await expect(send).toBeDisabled();
+  await expect(page.getByLabel('Name')).toBeDisabled();
+  await expect(page.getByLabel('Email')).toBeDisabled();
+  await expect(page.getByRole('checkbox', { name: /read the FAQ/i })).toBeDisabled();
+  await expect(message).toBeDisabled();
+  await page.locator('form').evaluate(form => form.requestSubmit());
+  expect(posts).toHaveLength(1);
+  release();
+  await expect(page.getByRole('status')).toContainText(/temporarily unavailable/i);
+  await expect(send).toBeEnabled();
+  await expect(page.getByLabel('Name')).toHaveValue('Fixture Visitor');
+  await expect(page.getByLabel('Email')).toHaveValue('visitor@example.invalid');
+  await expect(message).toHaveValue('Do not lose this draft while sending.');
+  expect(posts).toHaveLength(1);
 });
 
 test('the Contact security widget fits a 320px viewport', async ({ page }) => {
