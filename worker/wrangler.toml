@@ -1,0 +1,17 @@
+name = "burning-sky-contact"
+main = "src/index.mjs"
+compatibility_date = "2026-12-18"
+workers_dev = true
+preview_urls = false
+
+[vars]
+ALLOWED_ORIGINS = "https://burningskyorg.github.io"
+
+[observability]
+enabled = false
+
+# Keep this integer namespace unique within the Burning Sky Cloudflare account.
+[[ratelimits]]
+name = "CONTACT_RATE_LIMITER"
+namespace_id = "2026121801"
+simple = { limit = 5, period = 60 }

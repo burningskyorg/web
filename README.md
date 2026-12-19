@@ -1,6 +1,6 @@
 # Burning Sky website
 
-Static HTML and CSS for the Burning Sky camp at Black Rock City, with JavaScript on Contact only. `docs/` is the complete hosting artifact; it has no build step. Node and Playwright are development tools only.
+Static HTML and CSS for the Burning Sky camp at Black Rock City, with JavaScript on Contact only. `docs/` is the complete Pages hosting artifact; it has no build step. The separately deployed [contact Worker](worker/README.md) is not part of the Pages artifact.
 
 ## Preview and test
 
@@ -30,7 +30,7 @@ Playwright starts its own loopback server and exercises desktop and mobile layou
 
 ## Contact form
 
-- The static page posts directly to a camp-owned Formspree dashboard form with server-side Cloudflare Turnstile verification. The public form endpoint and widget site key belong in `docs/contact/index.html`; delivery addresses and the widget secret belong only in the provider dashboards. No CLI deploy key or backend is needed.
+- The published static page still posts directly to a camp-owned Formspree dashboard form with server-side Cloudflare Turnstile verification. The public form endpoint and widget site key belong in `docs/contact/index.html`; delivery addresses and the widget secret belong only in the provider dashboards. The [Worker and SendGrid backend](worker/README.md) can be staged independently; do not switch the page until the inbox and Reply-To checks pass.
 - Keep Turnstile allowlisted for the actual site hostnames. The site sends `no-referrer`; do not enable Formspree's Referer-based domain restriction without changing and testing that behavior deliberately. Keep the provider CSP exceptions scoped to Contact. Browser `required` attributes are a usability check, not provider-side field validation.
 - Before deploying Contact, test a signed-out synthetic message on an allowlisted host. Check that a missing or invalid Turnstile token does not result in a stored submission, the valid submission reaches confirmation, and the test inbox receives it with the submitted address as Reply-To. Treat a Formspree response alone as insufficient to confirm delivery.
 - Before production cutover, switch the temporary test recipient to the approved private routing, verify delivery to both intended inboxes, review seasonal quota and retention, and confirm that privacy requests have a working route. After retiring the public review URL, remove its hostname from the widget if no longer needed.
