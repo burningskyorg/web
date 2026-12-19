@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import worker, { createWorker } from '../src/index.mjs';
+import production from '../src/production.mjs';
 
 const ORIGIN = 'https://burningskyorg.github.io';
+const PRODUCTION_ORIGIN = 'https://burningsky.org';
 const TOKEN = 'turnstile-token';
 const VALIDATION_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const SENDGRID_URL = 'https://api.sendgrid.com/v3/mail/send';
@@ -45,7 +47,7 @@ function makeRequest({
   });
 }
 
-function successfulProviderFetch(calls = []) {
+function successfulProviderFetch(calls = [], challenge = {}) {
   return async (url, init) => {
     calls.push({ url: String(url), init });
     if (String(url) === VALIDATION_URL) {
@@ -53,6 +55,7 @@ function successfulProviderFetch(calls = []) {
         success: true,
         action: 'contact',
         hostname: 'burningskyorg.github.io',
+        ...challenge,
       });
     }
     if (String(url) === SENDGRID_URL) return new Response(null, { status: 202 });
@@ -65,6 +68,98 @@ test('default Worker export exposes fetch without contacting providers on other 
   const response = await worker.fetch(new Request('https://burningskyorg.github.io/not-contact'), makeEnv());
   assert.equal(response.status, 404);
   assert.deepEqual(await response.json(), { ok: false, error: 'not_found' });
+});
+
+test('production permits apex preflight without any runtime settings', async () => {
+  const response = await production.fetch(makeRequest({
+    method: 'OPTIONS', origin: PRODUCTION_ORIGIN,
+    headers: { 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' },
+  }), {});
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get('access-control-allow-origin'), PRODUCTION_ORIGIN);
+  assert.equal(response.headers.get('access-control-allow-methods'), 'POST');
+  assert.equal(response.headers.get('access-control-allow-headers'), 'Content-Type');
+});
+
+test('production rejects non-apex origins even with an expanded runtime allowlist', async (t) => {
+  const limit = t.mock.fn(async () => ({ success: false }));
+  const providers = t.mock.method(globalThis, 'fetch', successfulProviderFetch());
+  const env = makeEnv({
+    ALLOWED_ORIGINS: `${ORIGIN},https://www.burningsky.org,${PRODUCTION_ORIGIN}`,
+    CONTACT_DELIVERY_ENABLED: 'true',
+    CONTACT_RATE_LIMITER: { limit },
+  });
+  for (const origin of [ORIGIN, 'https://www.burningsky.org', 'http://burningsky.org',
+    `${PRODUCTION_ORIGIN}:443`, `${PRODUCTION_ORIGIN}/`, null]) {
+    for (const method of ['OPTIONS', 'POST']) {
+      const response = await production.fetch(makeRequest({ method, origin }), env);
+      assert.equal(response.status, 403, `${method} ${origin}`);
+      assert.deepEqual(await response.json(), { ok: false, error: 'forbidden_origin' });
+      assert.equal(response.headers.get('access-control-allow-origin'), null);
+    }
+  }
+  assert.equal(limit.mock.callCount(), 0);
+  assert.equal(providers.mock.callCount(), 0);
+});
+
+test('production stays paused before quota or network unless delivery is explicitly enabled', async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', successfulProviderFetch(calls, { hostname: 'burningsky.org' }));
+  const limit = t.mock.fn(async () => ({ success: true }));
+  for (const value of [undefined, 'false', '', 'TRUE', ' true', 'true ', 'true\n', '1', true]) {
+    await t.test(`CONTACT_DELIVERY_ENABLED=${JSON.stringify(value)}`, async () => {
+      const env = makeEnv({ CONTACT_RATE_LIMITER: { limit } });
+      if (value !== undefined) env.CONTACT_DELIVERY_ENABLED = value;
+      const response = await production.fetch(makeRequest({ origin: PRODUCTION_ORIGIN }), env);
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { ok: false, error: 'unavailable' });
+      assert.equal(response.headers.get('access-control-allow-origin'), PRODUCTION_ORIGIN);
+      assert.equal(limit.mock.callCount(), 0);
+      assert.deepEqual(calls, []);
+    });
+  }
+});
+
+test('production accepts exact approval and an apex contact challenge without ALLOWED_ORIGINS', async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', successfulProviderFetch(calls, { hostname: 'burningsky.org' }));
+  const limit = t.mock.fn(async () => ({ success: true }));
+  const env = makeEnv({ CONTACT_DELIVERY_ENABLED: 'true', CONTACT_RATE_LIMITER: { limit } });
+  delete env.ALLOWED_ORIGINS;
+  const response = await production.fetch(makeRequest({ origin: PRODUCTION_ORIGIN }), env);
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.equal(response.headers.get('access-control-allow-origin'), PRODUCTION_ORIGIN);
+  assert.equal(limit.mock.callCount(), 1);
+  assert.deepEqual(calls.map(({ url }) => url), [VALIDATION_URL, SENDGRID_URL]);
+});
+
+test('production rejects mismatched Siteverify hostname or action before sending mail', async (t) => {
+  for (const challenge of [
+    { hostname: 'burningskyorg.github.io' },
+    { hostname: 'www.burningsky.org' },
+    { hostname: 'burningsky.org', action: 'other' },
+  ]) {
+    await t.test(JSON.stringify(challenge), async (t) => {
+      const calls = [];
+      t.mock.method(globalThis, 'fetch', successfulProviderFetch(calls, challenge));
+      const response = await production.fetch(makeRequest({ origin: PRODUCTION_ORIGIN }),
+        makeEnv({ CONTACT_DELIVERY_ENABLED: 'true' }));
+      assert.equal(response.status, 403);
+      assert.deepEqual(await response.json(), { ok: false, error: 'verification_failed' });
+      assert.deepEqual(calls.map(({ url }) => url), [VALIDATION_URL]);
+    });
+  }
+});
+
+test('staging does not read the production delivery secret', async (t) => {
+  const env = makeEnv();
+  Object.defineProperty(env, 'CONTACT_DELIVERY_ENABLED', {
+    get() { assert.fail('staging must not read CONTACT_DELIVERY_ENABLED'); },
+  });
+  t.mock.method(globalThis, 'fetch', successfulProviderFetch());
+  const response = await worker.fetch(makeRequest(), env);
+  assert.equal(response.status, 202);
 });
 
 test('valid contact is verified and accepted by SendGrid', async () => {

@@ -3,7 +3,20 @@ import { test as base, expect } from '@playwright/test';
 const entries = ['/skydiving/', '/fireflies/', '/camping/'];
 const routes = ['/', ...entries, '/contact/', '/rules/', '/privacy/', '/cookie-policy/', '/privacy-tools/'];
 const turnstileScript = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-const contactEndpoint = 'https://burning-sky-contact.burningsky.workers.dev/contact';
+const previewOrigin = 'https://burningskyorg.github.io';
+const productionOrigin = 'https://burningsky.org';
+const previewContact = `${previewOrigin}/web/contact/`;
+const previewEndpoint = 'https://burning-sky-contact.burningsky.workers.dev/contact';
+const productionEndpoint = 'https://burning-sky-contact-production.burningsky.workers.dev/contact';
+const unsupportedOrigins = [
+  'https://www.burningsky.org',
+  'https://burningsky.org.example.invalid',
+  'https://burningskyorg.github.io.example.invalid',
+  'https://localhost',
+  'http://burningsky.org',
+  'https://burningsky.org:8443',
+  'https://burningskyorg.github.io:8443',
+];
 const turnstileFixture = `
   window.__turnstileFixture = {
     resetCalls: 0,
@@ -37,7 +50,7 @@ const turnstileFixture = `
   };
 `;
 const workerCorsHeaders = {
-  'access-control-allow-origin': 'http://127.0.0.1:8147',
+  'access-control-allow-origin': previewOrigin,
   'access-control-allow-methods': 'POST',
   'access-control-allow-headers': 'content-type',
 };
@@ -47,12 +60,18 @@ const workerCorsHeaders = {
 const test = base.extend({
   page: async ({ page, context, baseURL }, use) => {
     const errors = [];
-    await context.route('**/*', route => {
+    await context.route('**/*', async route => {
       const request = route.request();
       if (request.url() === turnstileScript && request.method() === 'GET') {
         return route.fulfill({ contentType: 'application/javascript', body: turnstileFixture });
       }
-      if (new URL(request.url()).origin === baseURL && request.method() === 'GET') {
+      // Preserve the browser's HTTPS origin and Pages prefix, but serve only local files.
+      const { origin, pathname } = new URL(request.url());
+      if (request.method() === 'GET' && [previewOrigin, productionOrigin, ...unsupportedOrigins].includes(origin)) {
+        const url = baseURL + (origin === previewOrigin ? pathname.replace(/^\/web\//, '/') : pathname);
+        return route.fulfill({ response: await route.fetch({ url, maxRedirects: 0 }) });
+      }
+      if (origin === baseURL && request.method() === 'GET') {
         return route.continue();
       }
       errors.push(`Blocked ${request.method()} ${request.url()}`);
@@ -69,12 +88,13 @@ const test = base.extend({
       }
     });
     context.on('requestfailed', request => {
-      if (new URL(request.url()).origin !== new URL(contactEndpoint).origin) {
+      if (request.url() === turnstileScript && request.failure()?.errorText.startsWith('net::ERR_BLOCKED_BY_CLIENT')) return;
+      if (![previewEndpoint, productionEndpoint].includes(request.url())) {
         errors.push(`${request.failure()?.errorText} ${request.url()}`);
       }
     });
     context.on('response', response => {
-      if (response.status() >= 400 && new URL(response.url()).origin !== new URL(contactEndpoint).origin) {
+      if (response.status() >= 400 && ![previewEndpoint, productionEndpoint].includes(response.url())) {
         errors.push(`${response.status()} ${response.url()}`);
       }
     });
@@ -88,16 +108,20 @@ async function open(page, path) {
   expect(response.status(), path).toBe(200);
 }
 
-async function mockWorker(context, respond) {
+async function mockWorker(context, respond, endpoint = previewEndpoint) {
   const posts = [];
-  await context.route(contactEndpoint, async route => {
+  const corsHeaders = {
+    ...workerCorsHeaders,
+    'access-control-allow-origin': endpoint === previewEndpoint ? previewOrigin : productionOrigin,
+  };
+  await context.route(endpoint, async route => {
     const request = route.request();
     if (request.method() === 'OPTIONS') {
-      await route.fulfill({ status: 204, headers: workerCorsHeaders });
+      await route.fulfill({ status: 204, headers: corsHeaders });
       return;
     }
     posts.push({ method: request.method(), headers: await request.allHeaders(), body: request.postData() });
-    await respond(route, request, workerCorsHeaders);
+    await respond(route, request, corsHeaders);
   });
   return posts;
 }
@@ -337,7 +361,7 @@ for (const path of routes) {
 }
 
 test('Contact uses the heading to name the form without a second visible label', async ({ page }) => {
-  await open(page, '/contact/');
+  await open(page, previewContact);
   await expect(page.getByText('Contact form', { exact: true })).toBeHidden();
   await expect(page.getByRole('heading', { name: 'Send us a message' })).toBeVisible();
   const form = page.getByRole('form', { name: 'Send us a message' });
@@ -345,7 +369,7 @@ test('Contact uses the heading to name the form without a second visible label',
 });
 
 test('Contact presents the provider disclosure as subtext below the form', async ({ page }) => {
-  await open(page, '/contact/');
+  await open(page, previewContact);
   const form = page.locator('form');
   const disclosure = page.locator('#security-note');
   await expect(disclosure).toBeVisible();
@@ -357,9 +381,68 @@ test('Contact presents the provider disclosure as subtext below the form', async
   expect(await fontSize(disclosure)).toBeLessThan(await fontSize(form));
 });
 
+async function requestSubmitWithToken(page) {
+  await page.getByLabel('Name').fill('Fixture Visitor');
+  await page.getByLabel('Email').fill('visitor@example.invalid');
+  await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+  await page.getByLabel(/Comment or Message/).fill('Do not send this draft.');
+  const prevented = await page.getByRole('form').evaluate(form => {
+    const token = document.createElement('input');
+    token.type = 'hidden';
+    token.name = 'cf-turnstile-response';
+    token.value = 'fixture-token';
+    form.append(token);
+    let prevented = false;
+    form.addEventListener('submit', event => { prevented = event.defaultPrevented; }, { once: true });
+    form.requestSubmit();
+    return prevented;
+  });
+  expect(prevented).toBe(true);
+  await expect(page.getByLabel(/Comment or Message/)).toHaveValue('Do not send this draft.');
+}
+
+test('Contact on unsupported origins never loads Turnstile or submits, even programmatically', async ({ page, baseURL }) => {
+  const requests = [];
+  page.on('request', request => {
+    if (request.method() !== 'GET' || request.url() === turnstileScript) requests.push(request.url());
+  });
+  for (const origin of [baseURL, ...unsupportedOrigins]) {
+    const url = `${origin}/contact/`;
+    await open(page, url);
+    expect(requests, origin).toEqual([]);
+    await expect(page.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    const status = page.getByRole('status');
+    await expect(status).toBeVisible();
+    await expect(status).toHaveText('Sending messages is unavailable on this site. Please use the Contact Us page on burningsky.org.');
+    await requestSubmitWithToken(page);
+    await expect(page).toHaveURL(url);
+    await expect(status).toContainText('Sending messages is unavailable');
+    expect(requests, origin).toEqual([]);
+  }
+});
+
+test('Contact on the production apex uses the production widget and Worker', async ({ page, context }) => {
+  const posts = await mockWorker(context, (route, _request, headers) =>
+    fulfillWorkerJson(route, 202, { ok: true }, headers), productionEndpoint);
+  await open(page, `${productionOrigin}/contact/`);
+  await expect(page.locator('.turnstile-fixture')).toBeVisible();
+  expect(await page.evaluate(() => window.__turnstileFixture.rendered)).toEqual([
+    { action: 'contact', sitekey: '0x4AAAAAAG4Fz1HDYcP_lC69', size: 'flexible' },
+  ]);
+  await page.getByLabel('Name').fill('Fixture Visitor');
+  await page.getByLabel('Email').fill('visitor@example.invalid');
+  await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+  await page.getByLabel(/Comment or Message/).fill('Playwright fixture only; no real inquiry.');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByRole('status')).toHaveText('Your message was sent. Thank you.');
+  expect(posts).toHaveLength(1);
+  expect(posts[0].method).toBe('POST');
+  expect(posts[0].headers.origin).toBe(productionOrigin);
+});
+
 test('Contact sends JSON inline and clears the draft only after an accepted worker response', async ({ page, context }) => {
   const posts = await mockWorker(context, route => fulfillWorkerJson(route, 202, { ok: true }));
-  await open(page, '/contact/');
+  await open(page, previewContact);
   await expect(page.locator('.turnstile-fixture')).toBeVisible();
   await expect(page.locator('.cf-turnstile')).toHaveAttribute('data-action', 'contact');
   await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('fake-turnstile-token');
@@ -369,10 +452,11 @@ test('Contact sends JSON inline and clears the draft only after an accepted work
   await page.getByLabel(/Comment or Message/).fill('Playwright fixture only; no real inquiry.');
   await page.getByRole('button', { name: 'Send message' }).click();
   await expect(page.getByRole('status')).toHaveText('Your message was sent. Thank you.');
-  await expect(page).toHaveURL('/contact/');
+  await expect(page).toHaveURL(previewContact);
   expect(posts).toHaveLength(1);
   expect(posts[0].method).toBe('POST');
   expect(posts[0].headers['content-type']).toMatch(/application\/json/);
+  expect(posts[0].headers.origin).toBe(previewOrigin);
   expect(posts[0].headers).not.toHaveProperty('cookie');
   expect(JSON.parse(posts[0].body)).toEqual({
     name: 'Fixture Visitor',
@@ -388,13 +472,15 @@ test('Contact sends JSON inline and clears the draft only after an accepted work
   await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('');
   expect(await page.evaluate(() => window.__turnstileFixture.resetCalls)).toBe(1);
   expect(await page.evaluate(() => window.__turnstileFixture.resetWidgetIds)).toEqual(['fixture-widget-id']);
-  expect(await page.evaluate(() => window.__turnstileFixture.rendered[0].action)).toBe('contact');
+  expect(await page.evaluate(() => window.__turnstileFixture.rendered)).toEqual([
+    { action: 'contact', sitekey: '0x4AAAAAAG3Ifu6IrqiWVPH5', size: 'flexible' },
+  ]);
   await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
 });
 
 test('Contact native constraints prevent incomplete or invalid submissions', async ({ page, context }) => {
   const posts = await mockWorker(context, route => fulfillWorkerJson(route, 202, { ok: true }));
-  await open(page, '/contact/');
+  await open(page, previewContact);
   const name = page.getByLabel('Name');
   const email = page.getByLabel('Email');
   const faq = page.getByRole('checkbox', { name: /read the FAQ/i });
@@ -420,26 +506,29 @@ test('Contact native constraints prevent incomplete or invalid submissions', asy
   }
 });
 
-test('Contact keeps the draft and does not send if the security widget cannot load', async ({ page, context }) => {
-  await context.route(turnstileScript, route => route.fulfill({ contentType: 'application/javascript', body: '' }));
-  const posts = await mockWorker(context, route => fulfillWorkerJson(route, 202, { ok: true }));
-  await open(page, '/contact/');
-  await page.getByLabel('Name').fill('Fixture Visitor');
-  await page.getByLabel('Email').fill('visitor@example.invalid');
-  await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
-  const message = page.getByLabel(/Comment or Message/);
-  await message.fill('Do not send this without a security token.');
-  await page.getByRole('button', { name: 'Send message' }).click();
-  await expect(page).toHaveURL('/contact/');
-  await expect(page.getByRole('status')).toContainText(/security check/i);
-  await expect(message).toHaveValue('Do not send this without a security token.');
-  expect(posts).toEqual([]);
-  await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
-});
+for (const [failure, body] of [
+  ['script blocked', null],
+  ['API missing', ''],
+  ['render throws', 'window.turnstile = { render() { throw Error("Fixture error"); } };'],
+  ['no widget ID', 'window.turnstile = { render() {} };'],
+]) {
+  test(`Contact keeps the draft and fails closed on Turnstile failure: ${failure}`, async ({ page, context }) => {
+    await context.route(turnstileScript, route => body === null
+      ? route.abort('blockedbyclient')
+      : route.fulfill({ contentType: 'application/javascript', body }));
+    await open(page, previewContact);
+    const error = 'The security check could not be loaded. Reload the page and try again.';
+    await expect(page.getByRole('status')).toHaveText(error);
+    await expect(page.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    await requestSubmitWithToken(page);
+    await expect(page).toHaveURL(previewContact);
+    await expect(page.getByRole('status')).toHaveText(error);
+  });
+}
 
 test('Contact does not reset or send when the widget has no response token', async ({ page, context }) => {
   const posts = await mockWorker(context, route => fulfillWorkerJson(route, 202, { ok: true }));
-  await open(page, '/contact/');
+  await open(page, previewContact);
   await page.getByLabel('Name').fill('Fixture Visitor');
   await page.getByLabel('Email').fill('visitor@example.invalid');
   await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
@@ -467,7 +556,7 @@ for (const scenario of [
       headers: corsHeaders,
       body: scenario.body,
     }));
-    await open(page, '/contact/');
+    await open(page, previewContact);
     await page.getByLabel('Name').fill('Fixture Visitor');
     await page.getByLabel('Email').fill('visitor@example.invalid');
     await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
@@ -502,7 +591,7 @@ for (const scenario of [
       ok: scenario.ok ?? false,
       error: scenario.error,
     }));
-    await open(page, '/contact/');
+    await open(page, previewContact);
     await page.getByLabel('Name').fill('Fixture Visitor');
     await page.getByLabel('Email').fill('visitor@example.invalid');
     await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
@@ -515,7 +604,7 @@ for (const scenario of [
       await expect(status).toContainText(/couldn.t confirm/i);
       await expect(status).toContainText(/retrying could duplicate/i);
     }
-    await expect(page).toHaveURL('/contact/');
+    await expect(page).toHaveURL(previewContact);
     await expect(page.getByLabel('Name')).toHaveValue('Fixture Visitor');
     await expect(page.getByLabel('Email')).toHaveValue('visitor@example.invalid');
     await expect(page.getByRole('checkbox', { name: /read the FAQ/i })).toBeChecked();
@@ -534,7 +623,7 @@ test('Contact retries an uncertain response with the retained draft and a fresh 
       : { status: 202, body: { ok: true } };
     return fulfillWorkerJson(route, response.status, response.body);
   });
-  await open(page, '/contact/');
+  await open(page, previewContact);
   const name = page.getByLabel('Name');
   const email = page.getByLabel('Email');
   const faq = page.getByRole('checkbox', { name: /read the FAQ/i });
@@ -586,7 +675,7 @@ test('Contact retries an uncertain response with the retained draft and a fresh 
 
 test('Contact preserves the draft after a network failure and resets the attempted challenge', async ({ page, context }) => {
   const posts = await mockWorker(context, route => route.abort('failed'));
-  await open(page, '/contact/');
+  await open(page, previewContact);
   await page.getByLabel('Name').fill('Fixture Visitor');
   await page.getByLabel('Email').fill('visitor@example.invalid');
   await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
@@ -613,7 +702,7 @@ test('Contact rejects worker redirects and keeps the message on this page', asyn
     headers: { ...corsHeaders, location: 'https://redirect-target.invalid/next' },
     body: '',
   }));
-  await open(page, '/contact/');
+  await open(page, previewContact);
   await page.getByLabel('Name').fill('Fixture Visitor');
   await page.getByLabel('Email').fill('visitor@example.invalid');
   await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
@@ -621,7 +710,7 @@ test('Contact rejects worker redirects and keeps the message on this page', asyn
   await message.fill('Do not navigate after a worker redirect.');
   await page.getByRole('button', { name: 'Send message' }).click();
   await expect(page.getByRole('status')).toContainText(/could not connect/i);
-  await expect(page).toHaveURL('/contact/');
+  await expect(page).toHaveURL(previewContact);
   await expect(message).toHaveValue('Do not navigate after a worker redirect.');
   expect(posts).toHaveLength(1);
   expect(followed).toBe(0);
@@ -639,7 +728,7 @@ test('Contact times out after the configured 20 seconds without losing the draft
     await new Promise(resolve => setTimeout(resolve, 100));
     await route.fulfill({ status: 202, contentType: 'application/json', headers: corsHeaders, body: '{"ok":true}' });
   });
-  await open(page, '/contact/');
+  await open(page, previewContact);
   await page.getByLabel('Name').fill('Fixture Visitor');
   await page.getByLabel('Email').fill('visitor@example.invalid');
   await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
@@ -662,7 +751,7 @@ test('Contact prevents a second send and protects edits while a request is pendi
     await responsePending;
     await route.fulfill({ status: 503, contentType: 'application/json', headers: corsHeaders, body: '{"ok":false,"error":"unavailable"}' });
   });
-  await open(page, '/contact/');
+  await open(page, previewContact);
   await page.getByLabel('Name').fill('Fixture Visitor');
   await page.getByLabel('Email').fill('visitor@example.invalid');
   await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
@@ -692,7 +781,7 @@ test('Contact prevents a second send and protects edits while a request is pendi
 
 test('the Contact security widget fits a 320px viewport', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 });
-  await open(page, '/contact/');
+  await open(page, previewContact);
   const widget = page.locator('.turnstile-fixture');
   await expect(widget).toBeVisible();
   const box = await widget.boundingBox();

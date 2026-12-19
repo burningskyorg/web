@@ -5,19 +5,18 @@
   const status = document.getElementById('security-status');
   const widget = form.querySelector('.cf-turnstile');
   const submitButton = form.querySelector('button[type="submit"]');
+  const config = {
+    'https://burningskyorg.github.io': {
+      endpoint: 'https://burning-sky-contact.burningsky.workers.dev/contact',
+      sitekey: '0x4AAAAAAG3Ifu6IrqiWVPH5',
+    },
+    'https://burningsky.org': {
+      endpoint: 'https://burning-sky-contact-production.burningsky.workers.dev/contact',
+      sitekey: '0x4AAAAAAG4Fz1HDYcP_lC69',
+    },
+  }[window.location.origin];
   let widgetId = null;
 
-  try {
-    if (typeof window.turnstile?.render === 'function') {
-      widgetId = window.turnstile.render(widget, {
-        sitekey: widget.dataset.sitekey,
-        action: widget.dataset.action,
-        size: widget.dataset.size,
-      });
-    }
-  } catch {
-    status.textContent = 'The security check could not be loaded. Reload the page and try again.';
-  }
   const controls = [
     form.elements.namedItem('name'),
     form.elements.namedItem('email'),
@@ -59,7 +58,7 @@
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (pending || !form.reportValidity()) return;
+    if (!config || !widgetId || pending || !form.reportValidity()) return;
 
     const tokenControl = form.elements.namedItem('cf-turnstile-response');
     const token = tokenControl?.value.trim();
@@ -81,7 +80,7 @@
     status.textContent = 'Sending your message…';
 
     try {
-      const response = await fetch('https://burning-sky-contact.burningsky.workers.dev/contact', {
+      const response = await fetch(config.endpoint, {
         method: 'POST',
         mode: 'cors',
         credentials: 'omit',
@@ -110,5 +109,30 @@
     }
   });
 
-  submitButton.disabled = false;
+  if (!config) {
+    status.textContent = 'Sending messages is unavailable on this site. Please use the Contact Us page on burningsky.org.';
+    return;
+  }
+
+  function securityLoadFailed() {
+    status.textContent = 'The security check could not be loaded. Reload the page and try again.';
+  }
+
+  const script = document.createElement('script');
+  script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  script.addEventListener('error', securityLoadFailed);
+  script.addEventListener('load', () => {
+    try {
+      widgetId = window.turnstile.render(widget, {
+        sitekey: config.sitekey,
+        action: widget.dataset.action,
+        size: widget.dataset.size,
+      });
+      if (!widgetId) return securityLoadFailed();
+      submitButton.disabled = false;
+    } catch {
+      securityLoadFailed();
+    }
+  });
+  document.head.append(script);
 })();
