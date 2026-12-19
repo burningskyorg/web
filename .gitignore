@@ -12,3 +12,7 @@
 __pycache__/
 .env
 .env.*
+.dev.vars
+.dev.vars.*
+.wrangler/
+/worker/wrangler.local.toml
