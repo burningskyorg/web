@@ -287,6 +287,27 @@ for (const path of routes) {
   });
 }
 
+test('Contact uses the heading to name the form without a second visible label', async ({ page }) => {
+  await open(page, '/contact/');
+  await expect(page.getByText('Contact form', { exact: true })).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Send us a message' })).toBeVisible();
+  const form = page.getByRole('form', { name: 'Send us a message' });
+  await expect(form.getByRole('button', { name: 'Send message' })).toBeVisible();
+});
+
+test('Contact presents the provider disclosure as subtext below the form', async ({ page }) => {
+  await open(page, '/contact/');
+  const form = page.locator('form');
+  const disclosure = page.locator('#security-note');
+  await expect(disclosure).toBeVisible();
+  await expect(form).toHaveAccessibleDescription(/This form uses Cloudflare Turnstile.*processed by Formspree/);
+  const formBox = await form.boundingBox();
+  const disclosureBox = await disclosure.boundingBox();
+  expect(disclosureBox.y).toBeGreaterThanOrEqual(formBox.y + formBox.height);
+  const fontSize = element => element.evaluate(node => parseFloat(getComputedStyle(node).fontSize));
+  expect(await fontSize(disclosure)).toBeLessThan(await fontSize(form));
+});
+
 test('Contact submits the native form payload to the local Formspree fixture', async ({ page, context }) => {
   const posts = [];
   await context.route(formspreeEndpoint, async route => {
