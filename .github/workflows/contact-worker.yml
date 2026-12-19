@@ -1,0 +1,101 @@
+name: Contact Worker
+
+on:
+  pull_request:
+    paths:
+      - 'worker/**'
+      - '.github/workflows/contact-worker.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'worker/**'
+      - '.github/workflows/contact-worker.yml'
+
+permissions:
+  contents: read
+
+env:
+  WRANGLER_SEND_METRICS: 'false'
+
+jobs:
+  check:
+    name: Worker tests and bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - name: Check out the reviewed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Install Worker tooling from the lockfile
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Run Worker tests (mock providers)
+        run: npm test
+
+      - name: Build the Worker without deploying
+        run: ./node_modules/.bin/wrangler deploy --dry-run --config wrangler.toml
+
+  deploy:
+    name: Deploy Contact Worker to Cloudflare staging
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: contact-worker-staging
+    concurrency:
+      group: contact-worker-staging
+      cancel-in-progress: false
+      queue: max
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - name: Check out the exact tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Install Worker tooling from the lockfile
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Confirm the tested Worker still matches main
+        id: current
+        shell: bash
+        run: |
+          # A newer site-only commit must not cancel a pending Worker deploy.
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          changed=$(git diff --name-only HEAD FETCH_HEAD -- ':(top)worker/' ':(top).github/workflows/contact-worker.yml')
+          if [[ -n "$changed" ]]; then
+            echo 'Skipping deployment: main has a newer Worker or deployment workflow.'
+            echo 'matches=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matches=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy the tested Worker
+        if: steps.current.outputs.matches == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          : "${CLOUDFLARE_ACCOUNT_ID:?Configure CLOUDFLARE_ACCOUNT_ID on the contact-worker-staging environment}"
+          : "${CLOUDFLARE_API_TOKEN:?Configure CLOUDFLARE_API_TOKEN on the contact-worker-staging environment}"
+          ./node_modules/.bin/wrangler deploy --config wrangler.toml --message "GitHub ${GITHUB_SHA}"
