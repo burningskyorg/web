@@ -13,7 +13,7 @@ CANONICAL = ('/', '/skydiving/', '/fireflies/', '/camping/', '/contact/', '/rule
 LEGACY = ('/cookie-policy/', '/privacy-tools/')
 SOCIAL_IMAGE = 'assets/images/burning-sky-social.jpg'
 SOCIAL_SIZE = (1200, 630)
-NOFOLLOW_HOSTS = {'fb.me', 'www.instagram.com', 'donate.stripe.com', 'paypal.me', 'forms.gle', 'formspree.io', 'www.cloudflare.com'}
+NOFOLLOW_HOSTS = {'fb.me', 'www.instagram.com', 'donate.stripe.com', 'paypal.me', 'forms.gle', 'www.twilio.com', 'www.cloudflare.com'}
 LOCAL_HOSTS = {'burningsky.org', 'www.burningsky.org'}
 OUTBOUND = {
     'https://fb.me/BurningSkyCamp',
@@ -25,7 +25,7 @@ OUTBOUND = {
     'https://burningman.org/black-rock-city/preparation/leaving-no-trace/',
     'https://burningman.org/about-us/10-principles/',
     'https://www.uspa.org/',
-    'https://formspree.io/legal/privacy-policy/',
+    'https://www.twilio.com/en-us/legal/privacy',
     'https://www.cloudflare.com/privacypolicy/',
 }
 PUBLISHED_FILES = {
@@ -96,7 +96,8 @@ class StaticSiteTests(unittest.TestCase):
                 ]
                 if path == route_file('/contact/'):
                     expected.extend([
-                        ('form-action', 'https://formspree.io'),
+                        ('connect-src', 'https://burning-sky-contact.burningsky.workers.dev https://challenges.cloudflare.com'),
+                        ('form-action', "'none'"),
                         ('script-src', "'self' https://challenges.cloudflare.com"),
                         ('frame-src', 'https://challenges.cloudflare.com'),
                     ])
@@ -121,7 +122,7 @@ class StaticSiteTests(unittest.TestCase):
                     if resource:
                         self.assertGreater(i, policy_index)
                         if tag == 'script':
-                            self.assertIn(resource, {'../assets/contact.js', 'https://challenges.cloudflare.com/turnstile/v0/api.js'})
+                            self.assertIn(resource, {'../assets/contact.js', 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'})
                         else:
                             self.assertFalse(re.match(r'^(?:[a-z]+:|//)', resource, re.I))
         self.assertNotRegex((SITE / 'assets/site.css').read_text(encoding='utf-8'), r'(?i)@import|\burl\(')
@@ -203,46 +204,70 @@ class StaticSiteTests(unittest.TestCase):
 
     def test_contact_form_posts_required_fields_and_turnstile_token(self):
         self.assertTrue(route_file('/contact/').is_file(), 'missing Contact page')
-        tags = Page(route_file('/contact/')).tags
+        contact = route_file('/contact/')
+        tags = Page(contact).tags
         forms = [attrs for tag, attrs in tags if tag == 'form']
         self.assertEqual(len(forms), 1)
-        self.assertEqual(forms[0].get('action'), 'https://formspree.io/f/xbgyaqdv')
-        self.assertEqual(forms[0].get('method'), 'post')
+        self.assertNotIn('action', forms[0])
+        self.assertNotIn('method', forms[0])
+        self.assertEqual(forms[0].get('aria-labelledby'), 'form-title')
+        self.assertEqual(forms[0].get('aria-describedby'), 'security-note')
         inputs = {attrs.get('name'): attrs for tag, attrs in tags if tag == 'input'}
         self.assertEqual(set(inputs), {'name', 'email', 'faq_acknowledged'})
         self.assertEqual(inputs['name'].get('type'), 'text')
+        self.assertEqual(inputs['name'].get('maxlength'), '100')
         self.assertIn('required', inputs['name'])
         self.assertEqual(inputs['email'].get('type'), 'email')
+        self.assertEqual(inputs['email'].get('maxlength'), '254')
         self.assertIn('required', inputs['email'])
         self.assertEqual(inputs['faq_acknowledged'].get('type'), 'checkbox')
         self.assertEqual(inputs['faq_acknowledged'].get('value'), 'yes')
         self.assertIn('required', inputs['faq_acknowledged'])
-        self.assertEqual([attrs for tag, attrs in tags if tag == 'textarea'], [{'name': 'message', 'rows': '4', 'required': None}])
+        self.assertEqual([attrs for tag, attrs in tags if tag == 'textarea'], [
+            {'name': 'message', 'rows': '4', 'maxlength': '3000', 'required': None},
+        ])
         self.assertFalse(any('disabled' in attrs for tag, attrs in tags if tag in {'fieldset', 'input', 'textarea'}))
         widgets = [attrs for tag, attrs in tags if tag == 'div' and 'cf-turnstile' in (attrs.get('class') or '').split()]
-        self.assertEqual(widgets, [{'class': 'cf-turnstile', 'data-sitekey': '0x4AAAAAAG2x6BATAOOcceJ5', 'data-size': 'flexible'}])
+        self.assertEqual(widgets, [{
+            'class': 'cf-turnstile',
+            'data-sitekey': '0x4AAAAAAG3Ifu6IrqiWVPH5',
+            'data-size': 'flexible',
+            'data-action': 'contact',
+        }])
         self.assertEqual([attrs for tag, attrs in tags if tag == 'script'], [
-            {'src': 'https://challenges.cloudflare.com/turnstile/v0/api.js', 'async': None, 'defer': None},
+            {'src': 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit', 'defer': None},
             {'src': '../assets/contact.js', 'defer': None},
         ])
         self.assertEqual([attrs for tag, attrs in tags if tag == 'button'], [{'type': 'submit', 'disabled': None}])
+        statuses = [attrs for tag, attrs in tags if attrs.get('id') == 'security-status']
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].get('role'), 'status')
+        self.assertEqual(statuses[0].get('aria-live'), 'polite')
+        self.assertEqual(statuses[0].get('aria-atomic'), 'true')
+        script = (SITE / 'assets/contact.js').read_text(encoding='utf-8')
+        self.assertIn("https://burning-sky-contact.burningsky.workers.dev/contact", script)
+        self.assertIn('window.turnstile.render', script)
+        self.assertIn('window.turnstile.reset(widgetId)', script)
+        self.assertIn("credentials: 'omit'", script)
+        self.assertIn("redirect: 'error'", script)
+        self.assertIn('AbortSignal.timeout(20000)', script)
         for path in SITE.rglob('*'):
             if path.suffix in {'.html', '.css', '.js', '.xml', '.txt'}:
-                match = re.search(r'(?i)mailto:|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b',
-                                  path.read_text(encoding='utf-8'))
+                text = path.read_text(encoding='utf-8')
+                self.assertNotRegex(text, r'(?i)Formspree')
+                match = re.search(r'(?i)mailto:|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b', text)
                 self.assertFalse(bool(match), f'{path.relative_to(SITE)} must not contain a direct email address')
 
-    def test_privacy_discloses_formspree_and_cloudflare_processing(self):
+    def test_privacy_discloses_worker_sendgrid_and_cloudflare_processing(self):
         path = route_file('/privacy/')
         text = path.read_text(encoding='utf-8')
         self.assertIn('<h2>Contact form and security checks</h2>', text)
-        self.assertRegex(text, r'(?is)Formspree.{0,300}(?:process|handle).{0,200}inquir')
-        for field in ('name', 'email', 'FAQ acknowledgment', 'message'):
-            self.assertRegex(text, rf'(?i)\b{re.escape(field)}\b')
-        self.assertRegex(text, r'(?is)email delivery.{0,200}Burning Sky')
-        self.assertRegex(text, r'(?is)Cloudflare Turnstile.{0,300}browser.{0,200}abuse')
+        self.assertRegex(text, r'(?is)camp-operated Cloudflare Worker.{0,300}process(?:es)? your name, email address, FAQ acknowledgment, and message')
+        self.assertRegex(text, r'(?is)SendGrid.{0,200}send a notification to Burning Sky')
+        self.assertRegex(text, r'(?is)Cloudflare Turnstile.{0,300}browser information.{0,200}abuse')
+        self.assertNotRegex(text, r'(?i)Formspree')
         hrefs = {attrs.get('href') for tag, attrs in Page(path).tags if tag == 'a'}
-        self.assertIn('https://formspree.io/legal/privacy-policy/', hrefs)
+        self.assertIn('https://www.twilio.com/en-us/legal/privacy', hrefs)
         self.assertIn('https://www.cloudflare.com/privacypolicy/', hrefs)
 
     def test_sitemap_and_robots_match_public_canonicals(self):
@@ -269,7 +294,7 @@ class StaticSiteTests(unittest.TestCase):
                         self.assertIn('alt', attrs)
                     if tag == 'script':
                         self.assertEqual(route, '/contact/')
-                        self.assertIn(attrs.get('src'), {'../assets/contact.js', 'https://challenges.cloudflare.com/turnstile/v0/api.js'})
+                        self.assertIn(attrs.get('src'), {'../assets/contact.js', 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'})
                     for key in ('href', 'src'):
                         if key not in attrs:
                             continue

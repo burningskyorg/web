@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; base-uri 'none'; form-action https://formspree.io">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src https://burning-sky-contact.burningsky.workers.dev https://challenges.cloudflare.com; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Contact Us — Burning Sky</title>
   <meta property="og:type" content="website">
@@ -21,7 +21,7 @@
   <link rel="icon" href="../assets/favicon-32.png" type="image/png" sizes="32x32">
   <link rel="icon" href="../assets/favicon-64.png" type="image/png" sizes="64x64">
   <link rel="stylesheet" href="../assets/site.css">
-  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" defer></script>
   <script src="../assets/contact.js" defer></script>
 </head>
 <body>
@@ -72,22 +72,22 @@
 <section class="form-panel">
   <h2 id="form-title">Send us a message</h2>
   <noscript><p class="form-notice">JavaScript is required for the security check. Enable it and reload this page before sending a message.</p></noscript>
-  <form action="https://formspree.io/f/xbgyaqdv" method="post" aria-labelledby="form-title" aria-describedby="security-note">
-    <label class="form-field">Name <input type="text" name="name" autocomplete="name" required></label>
-    <label class="form-field">Email <input type="email" name="email" autocomplete="email" required></label>
+  <form aria-labelledby="form-title" aria-describedby="security-note">
+    <label class="form-field">Name <input type="text" name="name" autocomplete="name" maxlength="100" required></label>
+    <label class="form-field">Email <input type="email" name="email" autocomplete="email" maxlength="254" required></label>
     <div class="form-field" role="group" aria-labelledby="faq-label">
       <span id="faq-label">FAQ acknowledgement</span>
       <label class="form-check"><input type="checkbox" name="faq_acknowledged" value="yes" required> I have read the FAQ above</label>
     </div>
-    <label class="form-field">Comment or Message <textarea name="message" rows="4" required></textarea></label>
+    <label class="form-field">Comment or Message <textarea name="message" rows="4" maxlength="3000" required></textarea></label>
     <div class="form-field" role="group" aria-label="Security check">
       <span>Security check</span>
-      <div class="cf-turnstile" data-sitekey="0x4AAAAAAG2x6BATAOOcceJ5" data-size="flexible"></div>
-      <span id="security-status" role="status"></span>
+      <div class="cf-turnstile" data-sitekey="0x4AAAAAAG3Ifu6IrqiWVPH5" data-size="flexible" data-action="contact"></div>
+      <span id="security-status" role="status" aria-live="polite" aria-atomic="true"></span>
     </div>
     <button type="submit" disabled>Send message</button>
   </form>
-  <p class="form-subtext" id="security-note">This form uses Cloudflare Turnstile to help prevent abuse. Your browser must complete the security check before your message can be sent. Submissions are processed by Formspree for email delivery to Burning Sky.</p>
+  <p class="form-subtext" id="security-note">This form uses Cloudflare Turnstile to help prevent abuse. Your browser must complete the security check before your message can be sent. The camp-operated Cloudflare Worker processes the fields you submit and uses SendGrid to send a notification to Burning Sky.</p>
 </section>
     </div></div>
   </main>
