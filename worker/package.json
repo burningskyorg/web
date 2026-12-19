@@ -1,0 +1,10 @@
+{
+  "name": "burning-sky-contact-worker",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.176.0"
+  }
+}
