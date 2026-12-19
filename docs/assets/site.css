@@ -76,14 +76,17 @@ a:hover { text-decoration-thickness: .14em; }
 .faq-answer > :first-child { margin-top: 0; }
 .faq-answer > :last-child { margin-bottom: 0; }
 .form-panel { margin-top: 2rem; padding: clamp(1rem, 4vw, 1.9rem); border: 1px solid var(--line); border-radius: .55rem; background: var(--card); }
-.preview-note { margin-top: 0; padding: .65rem .85rem; background: #f2e3cf; border-left: .23rem solid var(--accent); }
-.form-panel fieldset { display: grid; gap: 1rem; border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+.form-panel h2 { margin: 0; font: bold 1.65rem/1.2 var(--display); }
+.form-panel form { display: grid; gap: 1rem; margin-top: .75rem; min-inline-size: 0; }
+.form-notice { margin: .5rem 0 1rem; padding: .65rem .85rem; background: #f2e3cf; border-left: .23rem solid var(--accent); }
+.form-subtext { margin: .85rem 0 0; color: var(--muted); font-size: .875rem; line-height: 1.5; }
+.form-panel .cf-turnstile { max-width: 100%; }
 .form-field { display: grid; gap: .3rem; font-weight: 620; }
 .form-panel :is(input:not([type='checkbox']), textarea) { width: 100%; padding: .55rem .7rem; border: 1px solid #8e7c6b; border-radius: .28rem; background: #fffdf9; color: var(--ink); font: inherit; }
 .form-panel textarea { min-height: 6rem; resize: vertical; }
 .form-check { display: flex; align-items: baseline; gap: .45rem; }
 .form-panel button { justify-self: start; padding: .55rem .9rem; border: 0; border-radius: .3rem; font: inherit; font-weight: 700; color: white; background: var(--accent); }
-.form-panel fieldset[disabled] button { background: #67564b; cursor: not-allowed; }
+.form-panel button:disabled { background: #67564b; cursor: not-allowed; }
 .site-footer { background: var(--deep); color: var(--paper); }
 .footer-inner { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .65rem 2rem; padding-block: 1.55rem; }
 .footer-inner p { margin: 0; }
@@ -98,6 +101,7 @@ a:hover { text-decoration-thickness: .14em; }
 }
 @media (max-width: 42rem) {
   .wrap { width: calc(100% - 2rem); }
+  .form-panel { margin-inline: -1rem; padding: .5rem; }
   .header-inner { padding-block: .8rem .35rem; }
   .header-inner nav { width: 100%; }
   .site-nav { gap: 0 clamp(.45rem, 1.8vw, .8rem); }

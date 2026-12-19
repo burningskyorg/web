@@ -8,9 +8,9 @@ The public WordPress pages and rendered contact FAQ supplied the text. No privat
 | `/skydiving/` | Published requirements and FAQ. `#general-requirements` is a stable target. FAQ answers start open. |
 | `/fireflies/` | Published observation ride information and practical requirements. Confirm staging location and days before the 2027 season. |
 | `/camping/` | Published Camping FAQ, open by default. The obsolete registration status and application link are omitted. |
-| `/contact/` | Existing FAQ and separate interest link, followed by a deliberately disabled contact preview. |
+| `/contact/` | Existing FAQ and separate interest link, followed by a native HTML form using Formspree and Turnstile. |
 | `/rules/` | Published rules preserved. |
-| `/privacy/` | Adapts the original policy for the static preview: site scope, cookies and hosting logs, external services, and privacy requests. Omits WordPress features that are no longer present. |
+| `/privacy/` | Adapts the original policy for the static site: site scope, cookies and hosting logs, contact providers, external links, and privacy requests. Omits WordPress features that are no longer present. |
 | `/cookie-policy/`, `/privacy-tools/` | Compatibility links to Privacy Policy; omit obsolete WordPress controls and policy boilerplate. |
 | `/updates/` | Removed; expected 404. |
 
@@ -23,5 +23,5 @@ The public WordPress pages and rendered contact FAQ supplied the text. No privat
 ## Copy needed before publication
 
 - Preserve the camp’s published wording outside the Privacy Policy. If another section would benefit from new text, flag it for the camp rather than drafting filler. Keep the homepage subtitle exactly “A Burning Man Camp of Skydivers”.
-- Before launch, update the Privacy Policy to reflect the actual static host and its logging, contact and bot-protection providers, storage and retention (including legacy submissions), and a working privacy request route. Do not restore boilerplate about WordPress comments, user accounts, or uploads.
+- Before launch, review the Privacy Policy against the final host and its logging, provider storage and retention (including legacy submissions), and verified delivery of privacy requests. Do not restore boilerplate about WordPress comments, user accounts, or uploads.
 - Before launch: reconcile the location references in the Home FAQ (2026), Contact FAQ (2025), and Fireflies ride instructions. Confirm current ride logistics and resolve the landing-guidance discrepancy above. Leave all other page copy unchanged unless the camp provides edits.

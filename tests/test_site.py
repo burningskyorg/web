@@ -13,7 +13,7 @@ CANONICAL = ('/', '/skydiving/', '/fireflies/', '/camping/', '/contact/', '/rule
 LEGACY = ('/cookie-policy/', '/privacy-tools/')
 SOCIAL_IMAGE = 'assets/images/burning-sky-social.jpg'
 SOCIAL_SIZE = (1200, 630)
-NOFOLLOW_HOSTS = {'fb.me', 'www.instagram.com', 'donate.stripe.com', 'paypal.me', 'forms.gle'}
+NOFOLLOW_HOSTS = {'fb.me', 'www.instagram.com', 'donate.stripe.com', 'paypal.me', 'forms.gle', 'formspree.io', 'www.cloudflare.com'}
 LOCAL_HOSTS = {'burningsky.org', 'www.burningsky.org'}
 OUTBOUND = {
     'https://fb.me/BurningSkyCamp',
@@ -25,9 +25,11 @@ OUTBOUND = {
     'https://burningman.org/black-rock-city/preparation/leaving-no-trace/',
     'https://burningman.org/about-us/10-principles/',
     'https://www.uspa.org/',
+    'https://formspree.io/legal/privacy-policy/',
+    'https://www.cloudflare.com/privacypolicy/',
 }
 PUBLISHED_FILES = {
-    '.nojekyll', '404.html', 'robots.txt', 'sitemap.xml', 'assets/site.css',
+    '.nojekyll', '404.html', 'robots.txt', 'sitemap.xml', 'assets/site.css', 'assets/contact.js',
     'assets/favicon-32.png', 'assets/favicon-64.png', 'assets/images/burning-sky-banner.jpg',
     SOCIAL_IMAGE, 'assets/images/parachute.svg', 'assets/images/plane.svg', 'assets/images/tent.svg',
 } | {route.lstrip('/') + 'index.html' for route in CANONICAL + LEGACY}
@@ -88,12 +90,23 @@ class StaticSiteTests(unittest.TestCase):
                 if path.name == '404.html':
                     [style] = re.findall(r'<style>(.*?)</style>', path.read_text(encoding='utf-8'), re.S)
                     style_rule = "'sha256-" + b64encode(sha256(style.encode()).digest()).decode() + "'"
-                self.assertCountEqual(directives, [
-                    ('default-src', "'none'"), ('base-uri', "'none'"), ('form-action', "'none'"),
+                expected = [
+                    ('default-src', "'none'"), ('base-uri', "'none'"),
                     ('img-src', "'self'"), ('style-src', style_rule),
-                ])
+                ]
+                if path == route_file('/contact/'):
+                    expected.extend([
+                        ('form-action', 'https://formspree.io'),
+                        ('script-src', "'self' https://challenges.cloudflare.com"),
+                        ('frame-src', 'https://challenges.cloudflare.com'),
+                    ])
+                else:
+                    expected.append(('form-action', "'none'"))
+                self.assertCountEqual(directives, expected)
                 for i, (tag, attrs) in enumerate(tags):
-                    self.assertNotIn(tag, {'script', 'iframe', 'embed', 'object', 'form', 'base', 'area'})
+                    self.assertNotIn(tag, {'iframe', 'embed', 'object', 'base', 'area'})
+                    if tag in {'script', 'form'}:
+                        self.assertEqual(path, route_file('/contact/'), f'unexpected {tag} on {path.relative_to(SITE)}')
                     self.assertFalse(any(key.lower().startswith('on') for key in attrs))
                     self.assertFalse({'srcset', 'style'} & attrs.keys())
                     if tag == 'meta':
@@ -107,7 +120,10 @@ class StaticSiteTests(unittest.TestCase):
                         resource = attrs['href']
                     if resource:
                         self.assertGreater(i, policy_index)
-                        self.assertFalse(re.match(r'^(?:[a-z]+:|//)', resource, re.I))
+                        if tag == 'script':
+                            self.assertIn(resource, {'../assets/contact.js', 'https://challenges.cloudflare.com/turnstile/v0/api.js'})
+                        else:
+                            self.assertFalse(re.match(r'^(?:[a-z]+:|//)', resource, re.I))
         self.assertNotRegex((SITE / 'assets/site.css').read_text(encoding='utf-8'), r'(?i)@import|\burl\(')
 
     def test_published_inventory(self):
@@ -185,16 +201,49 @@ class StaticSiteTests(unittest.TestCase):
         for path in SITE.rglob('*.html'):
             self.assertNotRegex(path.read_text(encoding='utf-8'), r'(?i)2026 applications are open|href="https://reg\.burningsky\.org')
 
-    def test_contact_preview_cannot_submit_or_expose_recipients(self):
+    def test_contact_form_posts_required_fields_and_turnstile_token(self):
         self.assertTrue(route_file('/contact/').is_file(), 'missing Contact page')
         tags = Page(route_file('/contact/')).tags
-        self.assertFalse(any(tag == 'form' for tag, _ in tags), 'preview must not send any requests')
-        self.assertEqual([a for t, a in tags if t == 'fieldset'], [{'disabled': None}])
+        forms = [attrs for tag, attrs in tags if tag == 'form']
+        self.assertEqual(len(forms), 1)
+        self.assertEqual(forms[0].get('action'), 'https://formspree.io/f/xbgyaqdv')
+        self.assertEqual(forms[0].get('method'), 'post')
+        inputs = {attrs.get('name'): attrs for tag, attrs in tags if tag == 'input'}
+        self.assertEqual(set(inputs), {'name', 'email', 'faq_acknowledged'})
+        self.assertEqual(inputs['name'].get('type'), 'text')
+        self.assertIn('required', inputs['name'])
+        self.assertEqual(inputs['email'].get('type'), 'email')
+        self.assertIn('required', inputs['email'])
+        self.assertEqual(inputs['faq_acknowledged'].get('type'), 'checkbox')
+        self.assertEqual(inputs['faq_acknowledged'].get('value'), 'yes')
+        self.assertIn('required', inputs['faq_acknowledged'])
+        self.assertEqual([attrs for tag, attrs in tags if tag == 'textarea'], [{'name': 'message', 'rows': '4', 'required': None}])
+        self.assertFalse(any('disabled' in attrs for tag, attrs in tags if tag in {'fieldset', 'input', 'textarea'}))
+        widgets = [attrs for tag, attrs in tags if tag == 'div' and 'cf-turnstile' in (attrs.get('class') or '').split()]
+        self.assertEqual(widgets, [{'class': 'cf-turnstile', 'data-sitekey': '0x4AAAAAAG2x6BATAOOcceJ5', 'data-size': 'flexible'}])
+        self.assertEqual([attrs for tag, attrs in tags if tag == 'script'], [
+            {'src': 'https://challenges.cloudflare.com/turnstile/v0/api.js', 'async': None, 'defer': None},
+            {'src': '../assets/contact.js', 'defer': None},
+        ])
+        self.assertEqual([attrs for tag, attrs in tags if tag == 'button'], [{'type': 'submit', 'disabled': None}])
         for path in SITE.rglob('*'):
             if path.suffix in {'.html', '.css', '.js', '.xml', '.txt'}:
                 match = re.search(r'(?i)mailto:|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b',
                                   path.read_text(encoding='utf-8'))
                 self.assertFalse(bool(match), f'{path.relative_to(SITE)} must not contain a direct email address')
+
+    def test_privacy_discloses_formspree_and_cloudflare_processing(self):
+        path = route_file('/privacy/')
+        text = path.read_text(encoding='utf-8')
+        self.assertIn('<h2>Contact form and security checks</h2>', text)
+        self.assertRegex(text, r'(?is)Formspree.{0,300}(?:process|handle).{0,200}inquir')
+        for field in ('name', 'email', 'FAQ acknowledgment', 'message'):
+            self.assertRegex(text, rf'(?i)\b{re.escape(field)}\b')
+        self.assertRegex(text, r'(?is)email delivery.{0,200}Burning Sky')
+        self.assertRegex(text, r'(?is)Cloudflare Turnstile.{0,300}browser.{0,200}abuse')
+        hrefs = {attrs.get('href') for tag, attrs in Page(path).tags if tag == 'a'}
+        self.assertIn('https://formspree.io/legal/privacy-policy/', hrefs)
+        self.assertIn('https://www.cloudflare.com/privacypolicy/', hrefs)
 
     def test_sitemap_and_robots_match_public_canonicals(self):
         self.assertTrue((SITE / 'sitemap.xml').is_file(), 'missing sitemap')
@@ -219,7 +268,8 @@ class StaticSiteTests(unittest.TestCase):
                     if tag == 'img':
                         self.assertIn('alt', attrs)
                     if tag == 'script':
-                        self.fail(f'unexpected script on {route}')
+                        self.assertEqual(route, '/contact/')
+                        self.assertIn(attrs.get('src'), {'../assets/contact.js', 'https://challenges.cloudflare.com/turnstile/v0/api.js'})
                     for key in ('href', 'src'):
                         if key not in attrs:
                             continue
