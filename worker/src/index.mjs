@@ -1,6 +1,7 @@
 const TURNSTILE_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const SENDGRID_URL = 'https://api.sendgrid.com/v3/mail/send';
 const MAX_BODY_BYTES = 48 * 1024;
+const MAX_RECIPIENTS = 1000;
 // Leave 3s of the page's 20s budget for transit, rate limiting and other work.
 const BODY_TIMEOUT_MS = 3000;
 const PROVIDER_TIMEOUT_MS = 7000;
@@ -49,6 +50,14 @@ function validMailbox(value) {
   if (hasControl(value)) return false;
   const at = value.lastIndexOf('@');
   return at > 0 && at <= 64 && EMAIL_PATTERN.test(value);
+}
+
+function configuredRecipients(value, optional = false) {
+  if (optional && (value === undefined || value === null
+      || (typeof value === 'string' && /^ *$/.test(value)))) return [];
+  if (typeof value !== 'string' || !value || hasControl(value)) return null;
+  const addresses = value.split(',').map((entry) => entry.replace(/^ +| +$/g, ''));
+  return addresses.every(validMailbox) ? addresses : null;
 }
 
 async function discard(stream) {
@@ -146,14 +155,18 @@ async function handle(request, env, fetchImpl) {
   if (!allowedOrigin) return error(403, 'forbidden_origin');
 
   const limiter = env.CONTACT_RATE_LIMITER;
-  const required = ['TURNSTILE_SECRET_KEY', 'SENDGRID_API_KEY', 'CONTACT_FROM', 'CONTACT_TO'];
+  const required = ['TURNSTILE_SECRET_KEY', 'SENDGRID_API_KEY', 'CONTACT_FROM'];
   if (required.some((key) => typeof env[key] !== 'string'
       || !env[key].trim() || env[key].trim() !== env[key] || hasControl(env[key]))) {
     return error(503, 'unavailable', origin);
   }
-  if (!validMailbox(env.CONTACT_FROM) || !validMailbox(env.CONTACT_TO)) return error(503, 'unavailable', origin);
-  const bcc = env.CONTACT_BCC;
-  if (bcc !== undefined && bcc !== null && bcc !== '' && !validMailbox(bcc)) {
+  const to = configuredRecipients(env.CONTACT_TO);
+  const cc = configuredRecipients(env.CONTACT_CC, true);
+  const bcc = configuredRecipients(env.CONTACT_BCC, true);
+  if (!validMailbox(env.CONTACT_FROM) || !to || !cc || !bcc) return error(503, 'unavailable', origin);
+  const allRecipients = [...to, ...cc, ...bcc];
+  if (allRecipients.length > MAX_RECIPIENTS) return error(503, 'unavailable', origin);
+  if (new Set(allRecipients.map((email) => email.toLowerCase())).size !== allRecipients.length) {
     return error(503, 'unavailable', origin);
   }
   if (!limiter || typeof limiter.limit !== 'function') return error(503, 'unavailable', origin);
@@ -214,8 +227,9 @@ async function handle(request, env, fetchImpl) {
     return error(403, 'verification_failed', origin);
   }
 
-  const personalization = { to: [{ email: env.CONTACT_TO }] };
-  if (typeof bcc === 'string' && bcc !== '') personalization.bcc = [{ email: bcc }];
+  const personalization = { to: to.map((email) => ({ email })) };
+  if (cc.length) personalization.cc = cc.map((email) => ({ email }));
+  if (bcc.length) personalization.bcc = bcc.map((email) => ({ email }));
   const payload = {
     personalizations: [personalization],
     from: { email: env.CONTACT_FROM, name: 'Burning Sky' },

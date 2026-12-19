@@ -81,6 +81,23 @@ test('valid contact is verified and accepted by SendGrid', async () => {
   assert.deepEqual(calls.map(({ url }) => url), [VALIDATION_URL, SENDGRID_URL]);
 });
 
+test('multiple configured To recipients are sent in one personalization', async () => {
+  const calls = [];
+  const worker = createWorker({ fetchImpl: successfulProviderFetch(calls) });
+  const response = await worker.fetch(makeRequest(), makeEnv({
+    CONTACT_TO: ' first@burningsky.example , second@burningsky.example ',
+  }));
+  const mailCall = calls.find(({ url }) => url === SENDGRID_URL);
+
+  assert.equal(response.status, 202);
+  assert.deepEqual(JSON.parse(mailCall.init.body).personalizations, [{
+    to: [
+      { email: 'first@burningsky.example' },
+      { email: 'second@burningsky.example' },
+    ],
+  }]);
+});
+
 test('configured BCC is added as one fixed SendGrid recipient', async () => {
   const calls = [];
   const worker = createWorker({ fetchImpl: successfulProviderFetch(calls) });
@@ -92,6 +109,103 @@ test('configured BCC is added as one fixed SendGrid recipient', async () => {
     to: [{ email: 'private@burningsky.example' }],
     bcc: [{ email: 'archive@burningsky.example' }],
   });
+});
+
+test('unset, empty, and spaces-only optional recipient secrets are omitted', async (t) => {
+  for (const [label, overrides] of [
+    ['unset', {}],
+    ['empty', { CONTACT_CC: '', CONTACT_BCC: '' }],
+    ['spaces only', { CONTACT_CC: '   ', CONTACT_BCC: '  ' }],
+  ]) {
+    await t.test(label, async () => {
+      const calls = [];
+      const response = await createWorker({ fetchImpl: successfulProviderFetch(calls) })
+        .fetch(makeRequest(), makeEnv(overrides));
+      const mailCall = calls.find(({ url }) => url === SENDGRID_URL);
+
+      assert.equal(response.status, 202);
+      assert.deepEqual(JSON.parse(mailCall.init.body).personalizations, [{
+        to: [{ email: 'private@burningsky.example' }],
+      }]);
+    });
+  }
+});
+
+test('multiple recipients route into To, CC, and BCC in one personalization', async () => {
+  const calls = [];
+  const worker = createWorker({ fetchImpl: successfulProviderFetch(calls) });
+  const response = await worker.fetch(makeRequest({
+    body: {
+      name: 'Ada Lovelace', email: 'ada@example.net', message: 'Please contact me.',
+      faq_acknowledged: 'yes', 'cf-turnstile-response': TOKEN,
+      to: 'attacker@example.com', cc: 'attacker@example.com', bcc: 'attacker@example.com',
+    },
+  }), makeEnv({
+    CONTACT_TO: ' to-a@burningsky.example , to-b@burningsky.example ',
+    CONTACT_CC: ' cc-a@burningsky.example, cc-b@burningsky.example ',
+    CONTACT_BCC: ' bcc-a@burningsky.example , bcc-b@burningsky.example ',
+  }));
+  const mailCall = calls.find(({ url }) => url === SENDGRID_URL);
+
+  assert.equal(response.status, 202);
+  assert.deepEqual(JSON.parse(mailCall.init.body).personalizations, [{
+    to: [
+      { email: 'to-a@burningsky.example' },
+      { email: 'to-b@burningsky.example' },
+    ],
+    cc: [
+      { email: 'cc-a@burningsky.example' },
+      { email: 'cc-b@burningsky.example' },
+    ],
+    bcc: [
+      { email: 'bcc-a@burningsky.example' },
+      { email: 'bcc-b@burningsky.example' },
+    ],
+  }]);
+});
+
+function syntheticRecipientSecrets(counts) {
+  let nextRecipient = 0;
+  return Object.fromEntries(['CONTACT_TO', 'CONTACT_CC', 'CONTACT_BCC'].map((key, index) => {
+    const addresses = Array.from({ length: counts[index] }, () => (
+      `recipient-${nextRecipient++}@burningsky.example`
+    ));
+    return [key, addresses.join(',')];
+  }));
+}
+
+test('1,001 configured recipients fail before limiter and provider calls', async () => {
+  const calls = [];
+  let limiterCalls = 0;
+  const env = makeEnv({
+    ...syntheticRecipientSecrets([333, 333, 335]),
+    CONTACT_RATE_LIMITER: { limit: async () => { limiterCalls += 1; return { success: true }; } },
+  });
+  const response = await createWorker({ fetchImpl: successfulProviderFetch(calls) })
+    .fetch(makeRequest(), env);
+
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { ok: false, error: 'unavailable' });
+  assert.equal(limiterCalls, 0);
+  assert.deepEqual(calls, []);
+});
+
+test('1,000 configured recipients are accepted and sent by the mock provider', async () => {
+  const calls = [];
+  const worker = createWorker({ fetchImpl: successfulProviderFetch(calls) });
+  const response = await worker.fetch(makeRequest(), makeEnv({
+    ...syntheticRecipientSecrets([333, 333, 334]),
+  }));
+  const mailCall = calls.find(({ url }) => url === SENDGRID_URL);
+  const personalization = JSON.parse(mailCall.init.body).personalizations[0];
+  const recipientCounts = ['to', 'cc', 'bcc'].map((role) => personalization[role].length);
+
+  assert.equal(response.status, 202);
+  assert.deepEqual(recipientCounts, [333, 333, 334]);
+  assert.equal(recipientCounts.reduce((sum, count) => sum + count, 0), 1000);
+  assert.equal(new Set(['to', 'cc', 'bcc'].flatMap((role) => (
+    personalization[role].map(({ email }) => email)
+  ))).size, 1000);
 });
 
 async function settledByNextTurn(pending) {
@@ -338,6 +452,65 @@ test('provider calls use fixed URLs, deadlines, manual redirects, and minimal ve
   });
 });
 
+test('missing or blank required secrets fail before limiter and provider calls', async (t) => {
+  for (const key of ['CONTACT_TO', 'CONTACT_FROM', 'TURNSTILE_SECRET_KEY', 'SENDGRID_API_KEY']) {
+    for (const value of [undefined, '', '   ']) {
+      await t.test(`${key}=${String(value)}`, async () => {
+        const calls = [];
+        let limiterCalls = 0;
+        const env = makeEnv({ CONTACT_RATE_LIMITER: {
+          limit: async () => { limiterCalls += 1; return { success: true }; },
+        } });
+        if (value === undefined) delete env[key];
+        else env[key] = value;
+
+        const response = await createWorker({ fetchImpl: successfulProviderFetch(calls) })
+          .fetch(makeRequest(), env);
+
+        assert.equal(response.status, 503);
+        assert.deepEqual(await response.json(), { ok: false, error: 'unavailable' });
+        assert.equal(limiterCalls, 0);
+        assert.deepEqual(calls, []);
+      });
+    }
+  }
+});
+
+test('malformed or duplicate recipient lists fail before limiter and provider calls', async (t) => {
+  const cases = [
+    ['empty element', { CONTACT_TO: 'first@burningsky.example,,second@burningsky.example' }],
+    ['trailing separator', { CONTACT_TO: 'first@burningsky.example,' }],
+    ['separator only', { CONTACT_CC: ' , ' }],
+    ['display name', { CONTACT_CC: 'Camp <cc@burningsky.example>' }],
+    ['control character', { CONTACT_BCC: `bcc@burningsky.example${String.fromCharCode(10)}other@burningsky.example` }],
+    ['non-ASCII whitespace-only optional list', { CONTACT_CC: '\u00a0' }],
+    ['control-only optional list', { CONTACT_BCC: '\n' }],
+    ['duplicate within role', { CONTACT_TO: 'same@burningsky.example, SAME@burningsky.example' }],
+    ['duplicate across roles', {
+      CONTACT_TO: 'to@burningsky.example', CONTACT_CC: 'TO@burningsky.example',
+    }],
+    ['duplicate To and BCC', {
+      CONTACT_TO: 'to@burningsky.example', CONTACT_BCC: 'To@burningsky.example',
+    }],
+  ];
+  for (const [label, overrides] of cases) {
+    await t.test(label, async () => {
+      const calls = [];
+      let limiterCalls = 0;
+      const env = makeEnv({ ...overrides, CONTACT_RATE_LIMITER: {
+        limit: async () => { limiterCalls += 1; return { success: true }; },
+      } });
+      const response = await createWorker({ fetchImpl: successfulProviderFetch(calls) })
+        .fetch(makeRequest(), env);
+
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { ok: false, error: 'unavailable' });
+      assert.equal(limiterCalls, 0);
+      assert.deepEqual(calls, []);
+    });
+  }
+});
+
 test('missing or unsafe configuration fails closed before outbound calls', async (t) => {
   const cases = [
     ['TURNSTILE_SECRET_KEY', undefined],
@@ -345,9 +518,9 @@ test('missing or unsafe configuration fails closed before outbound calls', async
     ['CONTACT_FROM', undefined],
     ['CONTACT_TO', undefined],
     ['CONTACT_RATE_LIMITER', undefined],
-    ['CONTACT_TO', 'first@example.net,second@example.net'],
+    ['CONTACT_TO', 'first@example.net,'],
     ['CONTACT_FROM', 'Camp <camp@example.net>'],
-    ['CONTACT_BCC', 'first@example.net,second@example.net'],
+    ['CONTACT_BCC', ',archive@example.net'],
     ['CONTACT_BCC', 0],
     ['SENDGRID_API_KEY', ' key '],
     ['TURNSTILE_SECRET_KEY', ' secret '],
