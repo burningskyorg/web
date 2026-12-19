@@ -368,7 +368,7 @@ test('Contact sends JSON inline and clears the draft only after an accepted work
   await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
   await page.getByLabel(/Comment or Message/).fill('Playwright fixture only; no real inquiry.');
   await page.getByRole('button', { name: 'Send message' }).click();
-  await expect(page.getByRole('status')).toContainText(/message was accepted/i);
+  await expect(page.getByRole('status')).toHaveText('Your message was sent. Thank you.');
   await expect(page).toHaveURL('/contact/');
   expect(posts).toHaveLength(1);
   expect(posts[0].method).toBe('POST');
@@ -566,7 +566,7 @@ test('Contact retries an uncertain response with the retained draft and a fresh 
   await page.evaluate(() => window.__turnstileFixture.completeChallenge('fresh-turnstile-token'));
   await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('fresh-turnstile-token');
   await send.click();
-  await expect(status).toContainText(/message was accepted/i);
+  await expect(status).toHaveText('Your message was sent. Thank you.');
   expect(posts).toHaveLength(2);
   expect(posts[1].method).toBe('POST');
   expect(JSON.parse(posts[1].body)).toEqual({

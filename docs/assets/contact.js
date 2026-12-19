@@ -93,7 +93,7 @@
       const result = await response.json().catch(() => null);
       if (response.status === 202 && result?.ok === true) {
         form.reset();
-        status.textContent = 'Your message was accepted by the contact service. Thank you.';
+        status.textContent = 'Your message was sent. Thank you.';
         return;
       }
       const expectedErrors = expectedErrorsByStatus[response.status] || [];
