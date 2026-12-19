@@ -133,10 +133,10 @@ function validateInput(body) {
   return { name, email, message, token: token.trim() };
 }
 
-async function handle(request, env, fetchImpl) {
+async function handle(request, env, { fetchImpl = globalThis.fetch, allowedOrigins, canDeliver }) {
   const url = new URL(request.url);
   if (url.pathname !== '/contact') return error(404, 'not_found');
-  const origins = configuredOrigins(env);
+  const origins = allowedOrigins ?? configuredOrigins(env);
   const origin = request.headers.get('Origin');
   const allowedOrigin = origin && origins?.has(origin) ? origin : null;
   if (request.method === 'OPTIONS') {
@@ -153,6 +153,7 @@ async function handle(request, env, fetchImpl) {
   if (request.method !== 'POST') return error(405, 'method_not_allowed', allowedOrigin);
   if (!origins) return error(503, 'unavailable');
   if (!allowedOrigin) return error(403, 'forbidden_origin');
+  if (canDeliver && !canDeliver(env)) return error(503, 'unavailable', origin);
 
   const limiter = env.CONTACT_RATE_LIMITER;
   const required = ['TURNSTILE_SECRET_KEY', 'SENDGRID_API_KEY', 'CONTACT_FROM'];
@@ -263,8 +264,8 @@ async function handle(request, env, fetchImpl) {
   return response(202, { ok: true }, origin);
 }
 
-export function createWorker({ fetchImpl = globalThis.fetch } = {}) {
-  return { fetch: (request, env) => handle(request, env, fetchImpl) };
+export function createWorker(options = {}) {
+  return { fetch: (request, env) => handle(request, env, options) };
 }
 
-export default { fetch: (request, env) => handle(request, env, globalThis.fetch) };
+export default createWorker();

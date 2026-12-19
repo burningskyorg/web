@@ -4,6 +4,7 @@ from base64 import b64encode
 from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree as ET
 
@@ -96,7 +97,9 @@ class StaticSiteTests(unittest.TestCase):
                 ]
                 if path == route_file('/contact/'):
                     expected.extend([
-                        ('connect-src', 'https://burning-sky-contact.burningsky.workers.dev https://challenges.cloudflare.com'),
+                        ('connect-src', 'https://burning-sky-contact.burningsky.workers.dev/contact '
+                                        'https://burning-sky-contact-production.burningsky.workers.dev/contact '
+                                        'https://challenges.cloudflare.com'),
                         ('form-action', "'none'"),
                         ('script-src', "'self' https://challenges.cloudflare.com"),
                         ('frame-src', 'https://challenges.cloudflare.com'),
@@ -122,15 +125,52 @@ class StaticSiteTests(unittest.TestCase):
                     if resource:
                         self.assertGreater(i, policy_index)
                         if tag == 'script':
-                            self.assertIn(resource, {'../assets/contact.js', 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'})
+                            self.assertEqual(resource, '../assets/contact.js')
                         else:
                             self.assertFalse(re.match(r'^(?:[a-z]+:|//)', resource, re.I))
         self.assertNotRegex((SITE / 'assets/site.css').read_text(encoding='utf-8'), r'(?i)@import|\burl\(')
 
-    def test_published_inventory(self):
-        paths = list(SITE.rglob('*'))
+    def assert_published_inventory(self, root):
+        paths = list(root.rglob('*'))
         self.assertFalse(any(p.is_symlink() for p in paths), 'published tree contains a symlink')
-        self.assertEqual({p.relative_to(SITE).as_posix() for p in paths if not p.is_dir()}, PUBLISHED_FILES)
+        expected = PUBLISHED_FILES
+        cname = root / 'CNAME'
+        if cname in paths:
+            self.assertTrue(cname.is_file(), 'CNAME must be a regular file')
+            self.assertIn(cname.read_bytes(), (b'burningsky.org', b'burningsky.org\n'))
+            expected = expected | {'CNAME'}
+        self.assertEqual({p.relative_to(root).as_posix() for p in paths if not p.is_dir()}, expected)
+
+    def test_published_inventory(self):
+        self.assert_published_inventory(SITE)
+
+    def test_inventory_allows_only_the_exact_optional_cname(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in PUBLISHED_FILES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            self.assert_published_inventory(root)
+            cname = root / 'CNAME'
+            for content in (b'burningsky.org', b'burningsky.org\n'):
+                cname.write_bytes(content)
+                self.assert_published_inventory(root)
+            for content in (b'', b'www.burningsky.org', b'BurningSky.org', b' burningsky.org',
+                            b'burningsky.org ', b'burningsky.org\t', b'burningsky.org\r\n',
+                            b'burningsky.org\n\n', b'burningsky.org\nexample.invalid'):
+                with self.subTest(content=content), self.assertRaises(AssertionError):
+                    cname.write_bytes(content)
+                    self.assert_published_inventory(root)
+            cname.write_bytes(b'burningsky.org')
+            extra = root / 'unexpected.txt'
+            extra.touch()
+            with self.assertRaises(AssertionError):
+                self.assert_published_inventory(root)
+            extra.unlink()
+            (root / 'index.html').unlink()
+            with self.assertRaises(AssertionError):
+                self.assert_published_inventory(root)
 
     def test_images_exclude_optional_metadata(self):
         for path in sorted((SITE / 'assets').rglob('*')):
@@ -230,12 +270,10 @@ class StaticSiteTests(unittest.TestCase):
         widgets = [attrs for tag, attrs in tags if tag == 'div' and 'cf-turnstile' in (attrs.get('class') or '').split()]
         self.assertEqual(widgets, [{
             'class': 'cf-turnstile',
-            'data-sitekey': '0x4AAAAAAG3Ifu6IrqiWVPH5',
             'data-size': 'flexible',
             'data-action': 'contact',
         }])
         self.assertEqual([attrs for tag, attrs in tags if tag == 'script'], [
-            {'src': 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit', 'defer': None},
             {'src': '../assets/contact.js', 'defer': None},
         ])
         self.assertEqual([attrs for tag, attrs in tags if tag == 'button'], [{'type': 'submit', 'disabled': None}])
@@ -245,7 +283,11 @@ class StaticSiteTests(unittest.TestCase):
         self.assertEqual(statuses[0].get('aria-live'), 'polite')
         self.assertEqual(statuses[0].get('aria-atomic'), 'true')
         script = (SITE / 'assets/contact.js').read_text(encoding='utf-8')
-        self.assertIn("https://burning-sky-contact.burningsky.workers.dev/contact", script)
+        self.assertIn('https://burning-sky-contact.burningsky.workers.dev/contact', script)
+        self.assertIn('https://burning-sky-contact-production.burningsky.workers.dev/contact', script)
+        self.assertIn('0x4AAAAAAG3Ifu6IrqiWVPH5', script)
+        self.assertIn('0x4AAAAAAG4Fz1HDYcP_lC69', script)
+        self.assertIn('https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit', script)
         self.assertIn('window.turnstile.render', script)
         self.assertIn('window.turnstile.reset(widgetId)', script)
         self.assertIn("credentials: 'omit'", script)
@@ -294,7 +336,7 @@ class StaticSiteTests(unittest.TestCase):
                         self.assertIn('alt', attrs)
                     if tag == 'script':
                         self.assertEqual(route, '/contact/')
-                        self.assertIn(attrs.get('src'), {'../assets/contact.js', 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'})
+                        self.assertEqual(attrs.get('src'), '../assets/contact.js')
                     for key in ('href', 'src'):
                         if key not in attrs:
                             continue
