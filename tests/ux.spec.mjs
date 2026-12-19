@@ -2,6 +2,30 @@ import { test as base, expect } from '@playwright/test';
 
 const entries = ['/skydiving/', '/fireflies/', '/camping/'];
 const routes = ['/', ...entries, '/contact/', '/rules/', '/privacy/', '/cookie-policy/', '/privacy-tools/'];
+const turnstileScript = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+const formspreeEndpoint = 'https://formspree.io/f/xbgyaqdv';
+const turnstileFixture = `
+  function renderFixtures() {
+    for (const widget of document.querySelectorAll('.cf-turnstile')) {
+      if (widget.querySelector('.turnstile-fixture')) continue;
+      const frame = document.createElement('div');
+      frame.className = 'turnstile-fixture';
+      frame.setAttribute('aria-label', 'Turnstile test fixture');
+      frame.style.cssText = 'width:300px;min-width:300px;height:65px;background:#eee';
+      widget.append(frame);
+      const token = document.createElement('input');
+      token.type = 'hidden';
+      token.name = 'cf-turnstile-response';
+      token.value = 'fake-turnstile-token';
+      widget.append(token);
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', renderFixtures, { once: true });
+  } else {
+    renderFixtures();
+  }
+`;
 
 // Install the guard before the first navigation. Watch the whole context so a
 // link opening a new tab can't escape the local-only, read-only test server.
@@ -10,6 +34,9 @@ const test = base.extend({
     const errors = [];
     await context.route('**/*', route => {
       const request = route.request();
+      if (request.url() === turnstileScript && request.method() === 'GET') {
+        return route.fulfill({ contentType: 'application/javascript', body: turnstileFixture });
+      }
       if (new URL(request.url()).origin === baseURL && request.method() === 'GET') {
         return route.continue();
       }
@@ -141,9 +168,13 @@ test('home footer links open rules and privacy', async ({ page }) => {
 test('privacy explains browsing and external services and links to Contact Us', async ({ page, context }) => {
   await open(page, '/privacy/');
   const main = page.getByRole('main');
-  for (const name of ['Browsing this site', 'Links to other services', 'Privacy questions and requests']) {
+  for (const name of ['Browsing this site', 'Links to other services', 'Contact form and security checks', 'Privacy questions and requests']) {
     await expect(main.getByRole('heading', { name, exact: true })).toBeVisible();
   }
+  await expect(main.getByRole('link', { name: 'Formspree Privacy Policy', exact: true })).toBeVisible();
+  await expect(main.getByRole('link', { name: 'Cloudflare Privacy Policy', exact: true })).toBeVisible();
+  await expect(main).toContainText('Your name, email address, FAQ acknowledgment, and message are sent to Formspree when you submit the contact form.');
+  await expect(main).toContainText(/Cloudflare Turnstile processes browser information to help prevent abuse/);
   await expect(main).not.toContainText(/disabled in this preview|once it[’']s available/i);
   expect(await context.cookies()).toEqual([]);
   await follow(page, main.getByRole('link', { name: 'Contact Us', exact: true }), '/contact/');
@@ -256,25 +287,98 @@ for (const path of routes) {
   });
 }
 
-test('Contact preview is labeled, disabled and cannot POST', async ({ page }) => {
+test('Contact submits the native form payload to the local Formspree fixture', async ({ page, context }) => {
+  const posts = [];
+  await context.route(formspreeEndpoint, async route => {
+    const request = route.request();
+    posts.push({ method: request.method(), body: request.postData() });
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<!doctype html><title>Formspree fixture confirmation</title>',
+    });
+  });
   await open(page, '/contact/');
-  await expect(page.getByText(/does not send/i)).toBeVisible();
-  const preview = page.locator('fieldset[disabled]');
-  const send = preview.getByRole('button', { name: /send/i });
-  for (const control of [
-    preview.getByRole('textbox', { name: /name/i }),
-    preview.getByRole('textbox', { name: /email/i }),
-    preview.getByRole('checkbox', { name: /FAQ/i }),
-    preview.getByRole('textbox', { name: /message/i }),
-    send,
-  ]) {
-    await expect(control).toBeVisible();
-    await expect(control).toBeDisabled();
+  await expect(page.locator('.turnstile-fixture')).toBeVisible();
+  await expect(page.locator('[name="cf-turnstile-response"]')).toHaveValue('fake-turnstile-token');
+  await page.getByLabel('Name').fill('Fixture Visitor');
+  await page.getByLabel('Email').fill('visitor@example.invalid');
+  await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+  await page.getByLabel(/Comment or Message/).fill('Playwright fixture only; no real inquiry.');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page).toHaveTitle('Formspree fixture confirmation');
+  expect(posts).toHaveLength(1);
+  expect(posts[0].method).toBe('POST');
+  expect(Object.fromEntries(new URLSearchParams(posts[0].body))).toEqual({
+    name: 'Fixture Visitor',
+    email: 'visitor@example.invalid',
+    faq_acknowledged: 'yes',
+    message: 'Playwright fixture only; no real inquiry.',
+    'cf-turnstile-response': 'fake-turnstile-token',
+  });
+});
+
+test('Contact native constraints prevent incomplete or invalid submissions', async ({ page, context }) => {
+  const posts = [];
+  await context.route(formspreeEndpoint, async route => {
+    posts.push(route.request().method());
+    await route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Unexpected fixture post</title>' });
+  });
+  await open(page, '/contact/');
+  const name = page.getByLabel('Name');
+  const email = page.getByLabel('Email');
+  const faq = page.getByRole('checkbox', { name: /read the FAQ/i });
+  const message = page.getByLabel(/Comment or Message/);
+  const form = page.locator('form');
+  const send = page.getByRole('button', { name: 'Send message' });
+  const scenarios = [
+    async () => name.fill(''),
+    async () => email.fill(''),
+    async () => email.fill('not-an-email'),
+    async () => faq.uncheck(),
+    async () => message.fill(''),
+  ];
+  for (const invalidate of scenarios) {
+    await name.fill('Fixture Visitor');
+    await email.fill('visitor@example.invalid');
+    await faq.check();
+    await message.fill('Playwright fixture only; no real inquiry.');
+    await invalidate();
+    await send.click();
+    expect(await form.evaluate(element => element.checkValidity())).toBe(false);
+    expect(posts).toHaveLength(0);
   }
-  // Bypass Playwright's enabled check, not the browser's native disabled state.
-  // The context guard fails the test on any attempted POST, even to localhost.
-  await send.click({ force: true });
+});
+
+test('Contact keeps the message on the page if the security check is unavailable', async ({ page, context }) => {
+  const posts = [];
+  await context.route(turnstileScript, route => route.fulfill({ contentType: 'application/javascript', body: '' }));
+  await context.route(formspreeEndpoint, async route => {
+    posts.push(route.request().method());
+    await route.fulfill({ contentType: 'text/html', body: '<title>Unexpected fixture post</title>' });
+  });
+  await open(page, '/contact/');
+  await page.getByLabel('Name').fill('Fixture Visitor');
+  await page.getByLabel('Email').fill('visitor@example.invalid');
+  await page.getByRole('checkbox', { name: /read the FAQ/i }).check();
+  const message = page.getByLabel(/Comment or Message/);
+  await message.fill('Do not send this without a security token.');
+  await page.getByRole('button', { name: 'Send message' }).click();
   await expect(page).toHaveURL('/contact/');
+  await expect(page.getByRole('status')).toContainText(/security check/i);
+  await expect(message).toHaveValue('Do not send this without a security token.');
+  expect(posts).toEqual([]);
+});
+
+test('the Contact security widget fits a 320px viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await open(page, '/contact/');
+  const widget = page.locator('.turnstile-fixture');
+  await expect(widget).toBeVisible();
+  const box = await widget.boundingBox();
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(320);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
 
 test('retired updates route returns 404', async ({ request }) => {
