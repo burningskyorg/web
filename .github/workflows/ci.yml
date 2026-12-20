@@ -13,14 +13,7 @@ on:
       - '.github/workflows/ci.yml'
   pull_request:
     branches: [main]
-    paths:
-      - 'docs/**'
-      - 'tests/**'
-      - 'tools/**'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'playwright.config.mjs'
-      - '.github/workflows/ci.yml'
+    # A required job must report even on PRs that don't touch the site.
   workflow_dispatch:
 
 permissions:
