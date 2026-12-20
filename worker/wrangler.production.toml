@@ -1,8 +1,10 @@
 name = "burning-sky-contact-production"
 main = "src/production.mjs"
 compatibility_date = "2026-12-18"
-workers_dev = false
+workers_dev = true
 preview_urls = false
+# GitHub deploys code; Cloudflare owns the live runtime settings.
+keep_vars = true
 
 [observability]
 enabled = false

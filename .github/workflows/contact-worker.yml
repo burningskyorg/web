@@ -9,7 +9,10 @@ on:
     branches: [main]
     paths:
       - 'worker/**'
-      - '.github/workflows/contact-worker.yml'
+      - '!worker/README.md'
+      - '!worker/test/config.test.mjs'
+      - '!worker/src/production.mjs'
+      - '!worker/wrangler.production.toml'
 
 permissions:
   contents: read
@@ -79,11 +82,13 @@ jobs:
         id: current
         shell: bash
         run: |
-          # A newer site-only commit must not cancel a pending Worker deploy.
+          # Match the staging push filter: only a newer staging input can supersede this deploy.
           git fetch --no-tags --depth=1 origin refs/heads/main
-          changed=$(git diff --name-only HEAD FETCH_HEAD -- ':(top)worker/' ':(top).github/workflows/contact-worker.yml')
+          changed=$(git diff --name-only HEAD FETCH_HEAD -- ':(top)worker/' \
+            ':(top,exclude)worker/README.md' ':(top,exclude)worker/test/config.test.mjs' \
+            ':(top,exclude)worker/src/production.mjs' ':(top,exclude)worker/wrangler.production.toml')
           if [[ -n "$changed" ]]; then
-            echo 'Skipping deployment: main has a newer Worker or deployment workflow.'
+            echo 'Skipping deployment: main has newer staging Worker inputs.'
             echo 'matches=false' >> "$GITHUB_OUTPUT"
           else
             echo 'matches=true' >> "$GITHUB_OUTPUT"

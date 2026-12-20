@@ -28,13 +28,14 @@ test('staging keeps its own entry, browser origin and limiter', () => {
   });
 });
 
-test('production has an isolated entry and limiter, no public routes or runtime values', () => {
+test('production keeps its live endpoint, dashboard vars, and isolated entry and limiter', () => {
   assert.deepEqual(readConfig('wrangler.production.toml'), {
     name: 'burning-sky-contact-production',
     main: 'src/production.mjs',
     compatibility_date: '2026-12-18',
-    workers_dev: false,
+    workers_dev: true,
     preview_urls: false,
+    keep_vars: true,
     observability: { enabled: false },
     ratelimits: limiter('2026121901'),
   });

@@ -32,7 +32,7 @@ Playwright starts its own loopback server and exercises desktop and mobile layou
 
 - `https://burningskyorg.github.io` uses the staging Worker and staging Turnstile widget. `https://burningsky.org` uses the separate production Worker and widget. The public endpoints and widget keys live in `docs/assets/contact.js`; delivery addresses and widget secrets stay in Cloudflare. Other origins, including `www`, localhost, and the LAN preview, cannot load the widget or send. Playwright exercises both supported origins with local mocks.
 - Only the Contact page permits Turnstile and the two exact Worker endpoints in its CSP. The browser's required fields are a usability check; the [Worker](worker/README.md) validates submissions and Turnstile before calling SendGrid.
-- Follow the [production activation gates](worker/README.md#production-activation) before cutover. Do not promote staging recipients or its test BCC. A live browser submission requires separate approval and inbox confirmation; a mock or a SendGrid acceptance is not delivery evidence.
+- See [production operations](worker/README.md#production-operations) for deploys, routing changes, and rollback. A live browser submission requires separate approval and inbox confirmation; a mock or a SendGrid acceptance is not delivery evidence.
 
 ## Before publishing
 
