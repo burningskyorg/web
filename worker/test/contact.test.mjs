@@ -574,11 +574,14 @@ test('missing or blank required secrets fail before limiter and provider calls',
 test('malformed or duplicate recipient lists fail before limiter and provider calls', async (t) => {
   const cases = [
     ['empty element', { CONTACT_TO: 'first@burningsky.example,,second@burningsky.example' }],
+    ['spaces-only element', { CONTACT_TO: 'first@burningsky.example,   ,second@burningsky.example' }],
     ['trailing separator', { CONTACT_TO: 'first@burningsky.example,' }],
     ['separator only', { CONTACT_CC: ' , ' }],
     ['display name', { CONTACT_CC: 'Camp <cc@burningsky.example>' }],
     ['control character', { CONTACT_BCC: `bcc@burningsky.example${String.fromCharCode(10)}other@burningsky.example` }],
     ['non-ASCII whitespace-only optional list', { CONTACT_CC: '\u00a0' }],
+    ['non-ASCII whitespace before an address', { CONTACT_CC: ' \u00a0cc@burningsky.example' }],
+    ['non-ASCII whitespace after an address', { CONTACT_BCC: 'bcc@burningsky.example\u00a0 ' }],
     ['control-only optional list', { CONTACT_BCC: '\n' }],
     ['duplicate within role', { CONTACT_TO: 'same@burningsky.example, SAME@burningsky.example' }],
     ['duplicate across roles', {

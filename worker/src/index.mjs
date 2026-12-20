@@ -52,11 +52,19 @@ function validMailbox(value) {
   return at > 0 && at <= 64 && EMAIL_PATTERN.test(value);
 }
 
+function trimAsciiSpaces(value) {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === ' ') start += 1;
+  while (end > start && value[end - 1] === ' ') end -= 1;
+  return value.slice(start, end);
+}
+
 function configuredRecipients(value, optional = false) {
   if (optional && (value === undefined || value === null
       || (typeof value === 'string' && /^ *$/.test(value)))) return [];
   if (typeof value !== 'string' || !value || hasControl(value)) return null;
-  const addresses = value.split(',').map((entry) => entry.replace(/^ +| +$/g, ''));
+  const addresses = value.split(',').map(trimAsciiSpaces);
   return addresses.every(validMailbox) ? addresses : null;
 }
 
